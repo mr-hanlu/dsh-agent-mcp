@@ -1,0 +1,54 @@
+{
+  "name": "dsh-agent-mcp",
+  "version": "0.2.1",
+  "type": "module",
+  "main": "build/index.js",
+  "files": [
+    "build/*.js",
+    "cordis.patch.yml",
+    "skills/dsh-delegate",
+    "locale",
+    "icon.svg"
+  ],
+  "engines": {
+    "dsh": "0.3.0-rc.2",
+    "node": ">=22.19"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-remotes"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsc && node scripts/client.mjs",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.20.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.9.3"
+  },
+  "description": "Delegate MCP tasks to independent sessions on an existing DeepSeek Harness host",
+  "exports": {
+    ".": "./build/index.js",
+    "./client": "./build/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  }
+}
