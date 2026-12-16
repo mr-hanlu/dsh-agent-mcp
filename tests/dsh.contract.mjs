@@ -1,4 +1,4 @@
-// Optional offline contract test against a local DSH 0.3.0-rc.2 runtime.
+// Optional offline contract test against the target local DSH runtime.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { join } from 'node:path'
@@ -54,7 +54,7 @@ test('DSH model projection, controller prompt admission and wait contract', asyn
     ctx, agents, commands: new SessionCommandController(ctx, agents, process.cwd()), stateController
   })
   const llm = { isModelInCatalog: async () => true, resolveCallConfig: async () => ({}) }
-  const tasks = new Sessions({ sessionController, llm }, () => ({ roots: [process.cwd()], limit: 1 }))
+  const tasks = new Sessions({ sessionController, llm }, () => ({ limit: 1 }))
   const signal = new AbortController().signal
   const { taskId } = await tasks.spawn(process.cwd(), 'hello', { provider: 'local', model: 'flash' }, signal)
   assert.equal(defaults.model, 'pro')
@@ -79,6 +79,7 @@ test('Cordis loads the plugin and releases its listener on disposal', async () =
   ctx.provide('llm', {})
   ctx.provide('sessionController', {})
   process.env.HOME = home
+  // A legacy configuration must still load after the directory filter was removed.
   const fiber = ctx.plugin(plugin, { port, roots: [process.cwd()] })
   try {
     await fiber
@@ -137,9 +138,43 @@ test('DSH SettingsForms discovers the plugin and writes all delegation settings'
   })
   const [view] = settings.describe({ redactSecrets: true })
   assert.equal(view?.ns, name)
-  assert.deepEqual(view.value, { roots: [], limit: 4, port: 47821, defaultProvider: '', defaultModel: '', allowOverride: true })
-  const changed = { roots: [process.cwd()], limit: 2, port: 47822, defaultProvider: 'local', defaultModel: 'flash', allowOverride: false }
+  assert.deepEqual(view.value, { limit: 4, port: 47821, defaultProvider: '', defaultModel: '', allowOverride: true })
+  const changed = { limit: 2, port: 47822, defaultProvider: 'local', defaultModel: 'flash', allowOverride: false }
   await settings.mutate(name, Object.entries(changed).map(([key, value]) =>
     ({ op: 'set', path: [key], value })), view.revision)
   assert.deepEqual(settings.describe()[0].value, changed)
+})
+
+test('DSH gateway manages MCP and Skill only for the owner', async t => {
+  const { Context } = await load('cordis/lib/index.js')
+  const { TypertRegistry } = await load('dsh-typert-registry/lib/index.js')
+  const { TypertGatewayService } = await load('dsh-api-gateway/lib/index.js')
+  const { registerManagement } = await import('../build/management.js')
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const home = await mkdtemp(join(tmpdir(), 'dsh-owner-'))
+  const previous = { ...process.env }
+  process.env.HOME = process.env.USERPROFILE = home
+  process.env.CODEX_HOME = join(home, '.codex')
+  process.env.XDG_CONFIG_HOME = join(home, '.config')
+  process.env.CLAUDE_CONFIG_DIR = join(home, '.claude')
+  t.after(async () => { process.env = previous; await rm(home, { recursive: true, force: true }) })
+  const ctx = new Context()
+  new TypertRegistry(ctx)
+  ctx.provide('remoteAccess', { decide: () => ({ kind: 'allow' }) })
+  const gateway = new TypertGatewayService(ctx, TypertGatewayService.Config({}))
+  await ctx.inject(['typert'], registerManagement)
+  const signal = new AbortController().signal
+  const call = (action, kind = 'owner', client = 'cursor') => gateway.invokeRpc(
+    'dshAgentClients/execute', { args: { action, client } }, signal, { signal, principal: { kind } })
+  assert.equal(gateway.claimsEndpoint('dshAgentClients/execute'), true)
+  assert.equal((await call('setup', 'guest')).ok, false)
+  const status = await call('status')
+  assert.equal(status.ok, true, JSON.stringify(status))
+  assert.equal(status.value.clients.length, 5)
+  const row = async action => (await call(action)).value.clients.find(c => c.id === 'cursor')
+  assert.equal((await row('status')).skill, 'missing')
+  assert.equal((await row('setup')).mcp, 'ready')
+  assert.equal((await row('update')).skill, 'ready')
+  assert.equal((await row('uninstall')).mcp, 'missing')
 })

@@ -14,5 +14,5 @@ await writeFile('build/client.js', `window.__ModuleLoader__.load({id:${JSON.stri
 const {id,title,icon,css} = ${constants}
 const React = require('react')
 ${outputText}
-return { inject: ['slots', 'configForms', 'locale', 'remote', 'remote.models'], apply }
+return { inject: ['slots', 'connection', 'configForms', 'locale', 'remote', 'remote.models'], apply }
 }})`)

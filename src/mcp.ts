@@ -1,3 +1,4 @@
+import { name as pluginName, proof, version } from './connection.js'
 import { createServer } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
@@ -14,7 +15,7 @@ async function result(value: unknown) {
 }
 
 function tools(tasks: Sessions) {
-  const server = new McpServer({ name: 'dsh-agent-mcp', version: '0.2.1' })
+  const server = new McpServer({ name: pluginName, version })
   server.registerTool('dsh_models', { description: 'List DSH providers and models.' },
     () => result(tasks.models()))
   server.registerTool('dsh_spawn', {
@@ -42,16 +43,24 @@ function tools(tasks: Sessions) {
   return server
 }
 
-export async function listen(tasks: Sessions, token: string, port: number) {
-  const expected = Buffer.from('Bearer ' + token)
+export async function listen(tasks: Sessions, token: string, port: number, instance?: string) {
+  const credentials = [token]
+  if (instance) credentials.push(proof(token, instance, 'proxy'))
+  const expected = credentials.map(value => Buffer.from('Bearer ' + value))
   const http = createServer(async (req, res) => {
     const address = http.address()
-    if (!address || typeof address === 'string' || req.headers.host !== '127.0.0.1:' + address.port || req.headers.origin) {
+    if (!address || typeof address === 'string' || req.headers.host !== '127.0.0.1:' + address.port || req.headers.origin !== undefined) {
       res.writeHead(403).end()
       return
     }
     const auth = Buffer.from(req.headers.authorization ?? '')
-    if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) {
+    if (!expected.some(value => auth.length === value.length && timingSafeEqual(auth, value))) {
+      const challenge = req.headers['x-dsh-challenge']
+      if (instance && req.method === 'GET' && req.url === '/health' &&
+          typeof challenge === 'string' && /^[a-f0-9-]{36}$/.test(challenge)) {
+        res.setHeader('x-dsh-instance', instance)
+        res.setHeader('x-dsh-proof', proof(token, instance, challenge))
+      }
       res.writeHead(401).end()
       return
     }

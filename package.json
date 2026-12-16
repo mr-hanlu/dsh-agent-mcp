@@ -5,13 +5,15 @@
   "main": "build/index.js",
   "files": [
     "build/*.js",
+    "INSTALL.md",
+    "GUIDE.md",
     "cordis.patch.yml",
     "skills/dsh-delegate",
     "locale",
     "icon.svg"
   ],
   "engines": {
-    "dsh": "0.3.0-rc.2",
+    "dsh": ">=0.3.0-rc.2",
     "node": ">=22.19"
   },
   "dsh": {
@@ -35,6 +37,8 @@
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.20.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "jsonc-parser": "^3.3.1",
+    "smol-toml": "^1.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -50,5 +54,8 @@
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
+  },
+  "bin": {
+    "dsh-agent-mcp": "build/cli.js"
   }
 }

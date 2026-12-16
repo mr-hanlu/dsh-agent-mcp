@@ -1,30 +1,95 @@
-.dsh-agent-mcp { max-width: 760px; margin: 0 auto; padding: 16px 0; font: inherit; font-size: 14px; line-height: 1.55; color: inherit; --dam-line: color-mix(in srgb, currentColor 16%, transparent); }
-.dsh-agent-mcp header, .dsh-agent-mcp footer, .dsh-agent-mcp .dam-fields { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.dsh-agent-mcp {
+  --dam-line: color-mix(in srgb, currentColor 13%, transparent);
+  --dam-muted: color-mix(in srgb, currentColor 68%, transparent);
+  --dam-tint: color-mix(in srgb, currentColor 4%, transparent);
+  --dam-accent: #4059ce;
+  /* DSH mounts this section as a flex item. Inline containment alone
+     would give an auto-sized item a zero intrinsic width. */
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 760px;
+  align-self: stretch;
+  container-type: inline-size;
+  margin: 0 auto;
+  padding: 8px 0 16px;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.dsh-agent-mcp.dam-bundle { max-width: none; margin: 0; padding-top: 0; }
+.dsh-agent-mcp form { display: block; width: 100%; min-width: 0; margin: 0; }
+.dsh-agent-mcp h3 { font: inherit; font-size: 14px; font-weight: 600; margin: 22px 0 10px; }
+.dsh-agent-mcp header, .dsh-agent-mcp footer, .dsh-agent-mcp summary, .dsh-agent-mcp .dam-row {
+  display: flex; align-items: center; gap: 12px;
+}
+.dsh-agent-mcp header { margin-bottom: 18px; }
 .dsh-agent-mcp h2 { font: inherit; font-size: 18px; font-weight: 600; margin: 0; }
-.dsh-agent-mcp small, .dsh-agent-mcp p { font-size: 13px; color: color-mix(in srgb, currentColor 78%, transparent); }
-.dsh-agent-mcp p { margin: 10px 0 18px; }
 .dsh-agent-mcp fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
-.dsh-agent-mcp label { display: grid; gap: 6px; font-weight: 500; flex: 1 1 150px; }
-.dsh-agent-mcp input, .dsh-agent-mcp textarea, .dsh-agent-mcp button { box-sizing: border-box; font: inherit; font-weight: 400; color: inherit; background: transparent; border: 1px solid var(--dam-line); border-radius: 7px; padding: 7px 10px; }
-.dsh-agent-mcp textarea, .dsh-agent-mcp input { width: 100%; min-width: 0; margin-bottom: 4px; }
-.dsh-agent-mcp textarea { resize: vertical; }
-.dsh-agent-mcp .dam-address { margin: 14px 0; font-size: 13px; overflow-wrap: anywhere; }
-.dsh-agent-mcp code { user-select: all; }
-.dsh-agent-mcp footer { margin-top: 16px; font-size: 13px; }
-.dsh-agent-mcp button:enabled { cursor: pointer; }
-.dsh-agent-mcp button[type=submit] { color: white; background: #4059ce; border-color: transparent; }
-.dsh-agent-mcp button:enabled:hover { filter: brightness(1.15); }
-.dsh-agent-mcp button:disabled { opacity: .55; }
-.dsh-agent-mcp h3 { margin: 22px 0 12px; font-size: 14px; font-weight: 600; }
-.dsh-agent-mcp .dam-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin: 12px 0; }
-.dsh-agent-mcp .dam-row span { flex: 1 1 250px; }
-.dsh-agent-mcp small { display: block; font-weight: 400; }
-.dsh-agent-mcp .dam-row input[type=number] { width: 104px; }
-.dsh-agent-mcp select { font: inherit; color: inherit; max-width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--dam-line); border-radius: 8px; }
-.dsh-agent-mcp select, .dsh-agent-mcp input { background: color-mix(in srgb, currentColor 6%, transparent); }
+.dsh-agent-mcp .dam-group, .dsh-agent-mcp .dam-clients {
+  border: 1px solid var(--dam-line); border-radius: 12px; padding: 0 18px; background: color-mix(in srgb, currentColor 2.3%, transparent);
+}
+.dsh-agent-mcp .dam-group details { border-top: 1px solid var(--dam-line); }
+.dsh-agent-mcp .dam-row, .dsh-agent-mcp summary {
+  padding: 14px 0; margin: 0; font-weight: 500; justify-content: space-between;
+}
+.dsh-agent-mcp .dam-row:not(:first-child) { border-top: 1px solid var(--dam-line); }
+.dsh-agent-mcp .dam-row > span { min-width: 0; }
+.dsh-agent-mcp small { display: block; font-size: 12px; font-weight: 400; color: var(--dam-muted); }
+.dsh-agent-mcp .dam-row small { margin-top: 3px; }
+.dsh-agent-mcp details > small, .dsh-agent-mcp .dam-group > small { padding-bottom: 12px; }
+.dsh-agent-mcp summary { cursor: pointer; list-style: none; gap: 10px; justify-content: flex-start; }
+.dsh-agent-mcp summary::-webkit-details-marker { display: none; }
+.dsh-agent-mcp summary small { margin-left: auto; text-align: right; }
+.dsh-agent-mcp summary::after {
+  content: ''; flex: none; width: 6px; height: 6px; border: solid var(--dam-muted); border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg); margin-right: 3px;
+}
+.dsh-agent-mcp details[open] summary::after { transform: rotate(45deg); }
+.dsh-agent-mcp :is(input, select, button) {
+  box-sizing: border-box; font: inherit; font-size: 13px; font-weight: 400; color: inherit;
+  background: var(--dam-tint); border: 1px solid var(--dam-line); border-radius: 8px; padding: 7px 10px;
+  min-width: 0; margin: 0;
+}
+.dsh-agent-mcp :focus-visible { outline: 2px solid var(--dam-accent); outline-offset: 2px; }
+.dsh-agent-mcp input[type=number] { width: 94px; flex: none; font-variant-numeric: tabular-nums; }
+.dsh-agent-mcp select { width: min(48%, 250px); text-overflow: ellipsis; }
 .dsh-agent-mcp option { background: Canvas; color: CanvasText; }
-.dsh-agent-mcp input[role=switch] { appearance: none; cursor: pointer; width: 38px; height: 22px; border-radius: 14px; margin: 0; padding: 3px; border: none; background: color-mix(in srgb, currentColor 25%, transparent); }
-.dsh-agent-mcp input[role=switch]::before { content: ''; display: block; background: white; width: 16px; height: 16px; border-radius: 50%; }
-.dsh-agent-mcp input[role=switch]:checked { background: #4059ce; }
-.dsh-agent-mcp input[role=switch]:checked::before { transform: translateX(16px); }
-.dsh-agent-mcp summary { cursor: pointer; margin: 8px 0; font-size: 13px; }
+.dsh-agent-mcp input[role=switch] {
+  appearance: none; flex: none; width: 36px; height: 21px; border-radius: 12px; border: none; padding: 3px;
+  background: color-mix(in srgb, currentColor 30%, transparent);
+}
+.dsh-agent-mcp input[role=switch]::before { content: ''; display: block; background: white; width: 15px; height: 15px; border-radius: 50%; }
+.dsh-agent-mcp input[role=switch]:checked { background: var(--dam-accent); }
+.dsh-agent-mcp input[role=switch]:checked::before { transform: translateX(15px); }
+.dsh-agent-mcp code { user-select: all; overflow-wrap: anywhere; }
+.dsh-agent-mcp footer { margin-top: 16px; font-size: 13px; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.dsh-agent-mcp footer [role=status] { order: -1; margin-right: auto; }
+.dsh-agent-mcp button { padding-inline: 16px; }
+.dsh-agent-mcp small button { margin-left: 8px; padding: 2px 8px; }
+.dsh-agent-mcp button[type=submit] { color: white; background: var(--dam-accent); border-color: transparent; }
+.dsh-agent-mcp :is(button, select, input[role=switch]):enabled { cursor: pointer; }
+.dsh-agent-mcp button:enabled:hover { filter: brightness(1.12); }
+.dsh-agent-mcp button:disabled { opacity: .5; }
+@container (max-width: 440px) {
+  .dsh-agent-mcp .dam-group, .dsh-agent-mcp .dam-clients { padding: 0 13px; }
+  .dsh-agent-mcp .dam-row:has(select) { flex-direction: column; align-items: stretch; gap: 8px; }
+  .dsh-agent-mcp select { width: 100%; }
+}
+.dsh-agent-mcp .dam-clients summary { font-weight: 600; }
+.dsh-agent-mcp .dam-clients summary svg { flex: none; }
+.dsh-agent-mcp .dam-state::before { content: ''; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: var(--dam-line); }
+.dsh-agent-mcp .dam-state[data-ready=true]::before { background: #27ad79; }
+.dsh-agent-mcp .dam-intro, .dsh-agent-mcp .dam-actions { display: flex; align-items: center; gap: 8px; }
+.dsh-agent-mcp .dam-intro { justify-content: space-between; padding-bottom: 14px; }
+.dsh-agent-mcp .dam-clients .dam-row { padding-block: 12px; flex-wrap: wrap; }
+.dsh-agent-mcp .dam-clients button { white-space: nowrap; padding: 5px 12px; }
+.dsh-agent-mcp .dam-clients .dam-actions button:only-child { font-weight: 500; }
+.dsh-agent-mcp .dam-actions { margin-left: auto; }
+
+@container (max-width: 340px) {
+  .dsh-agent-mcp .dam-row:has(input[type=number]) { flex-direction: column; align-items: stretch; gap: 8px; }
+  .dsh-agent-mcp input[type=number] { width: 100%; }
+  .dsh-agent-mcp .dam-clients summary small { display: none; }
+  .dsh-agent-mcp .dam-clients summary::after { margin-left: auto; }
+}

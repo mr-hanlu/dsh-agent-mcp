@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
-import { isAbsolute, relative, sep } from 'node:path'
+import { isAbsolute } from 'node:path'
 
 type Selection = { provider: string; model: string; reasoningEffort?: string }
 type Message = { source: { kind: string; rpcId?: string } }
@@ -76,7 +76,6 @@ export function outcome(events: Event[], id: string) {
 
 type Task = Address & { offset: number; model?: Selection }
 type Settings = {
-  roots: readonly string[]
   limit: number
   defaultProvider?: string
   defaultModel?: string
@@ -137,12 +136,6 @@ export class Sessions {
     try {
       if (!isAbsolute(path)) throw new Error('Absolute cwd required')
       const cwd = await realpath(path)
-      if (!settings.roots.every(isAbsolute)) throw new Error('Expected absolute project roots')
-      const roots = await Promise.all(settings.roots.map(root => realpath(root)))
-      if (roots.length && !roots.some(root => {
-        const rel = relative(root, cwd)
-        return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)
-      })) throw new Error('cwd is outside the allowed roots')
       if (!(await stat(cwd)).isDirectory()) throw new Error('cwd must be a directory')
       const { llm, sessionController } = this.host
       if (selection) {
