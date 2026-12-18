@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Agent MCP",
-    "description": "Let external clients such as Codex delegate tasks to DSH. Configure parallelism and the default model here or in Settings → DSH Agent MCP."
+    "description": "Let external clients such as Codex delegate tasks to DSH. Configure parallelism, the default model and reasoning effort here or in Settings → DSH Agent MCP."
   }
 }

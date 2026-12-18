@@ -30,7 +30,7 @@ async function start(port) {
     logger: { error: error => errors.push(error) },
     on: (_, fn) => { update = fn },
     effect: fn => { dispose = fn() }
-  }, Object.fromEntries(['port','limit','defaultProvider','defaultModel','allowOverride']
+  }, Object.fromEntries(['port','limit','defaultProvider','defaultModel','defaultReasoningEffort','allowOverride']
     .map(key => [key, { get: () => config[key] }])))
   return { errors, dispose, change(value) { config.port = value; update() } }
 }

@@ -1,6 +1,7 @@
 import { clientId } from './targets.js'
 import { clientStatus, manage } from './install.js'
 import { Diagnostic } from './connection.js'
+import type { Sessions } from './sessions.js'
 
 const tracker = Symbol.for('cordis.tracker')
 const service = 'dshAgentClients'
@@ -16,10 +17,15 @@ export interface ManagementContext {
 class ClientManager {
   [tracker] = { associate: service, property: 'ctx' }
   typertRemote = { service: this, serviceKey: service, namespace: service }
-  constructor(readonly ctx: ManagementContext) {}
+  constructor(readonly ctx: ManagementContext, readonly tasks?: Sessions) {}
   execute(action: unknown, client: unknown) {
     if (this.ctx.invocation?.peer.principal.kind !== 'owner') throw new Error('Owner required')
     try {
+      if (action === 'board') {
+        if (!this.tasks) throw new Diagnostic('委派看板暂不可用')
+        const sessionId = client ? String(client) : undefined
+        return { rows: sessionId === undefined ? this.tasks.board() : this.tasks.board(sessionId) }
+      }
       if (action === 'status') return { clients: clientStatus() }
       if (action !== 'setup' && action !== 'update' && action !== 'uninstall') throw new Diagnostic('不支持的操作')
       manage(action, clientId(client))
@@ -30,8 +36,8 @@ class ClientManager {
   }
 }
 
-export function registerManagement(ctx: ManagementContext) {
-  ctx.provide(service, new ClientManager(ctx))
+export function registerManagement(ctx: ManagementContext, tasks?: Sessions) {
+  ctx.provide(service, new ClientManager(ctx, tasks))
   ctx.typert.register({
     package: 'dsh-agent-mcp', face: 'host', schemas: [], model: { services: [] },
     invocations: [{

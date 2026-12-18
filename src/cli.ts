@@ -5,13 +5,36 @@ import { Diagnostic, discover, validPort } from './connection.js'
 
 // The plugin uses stateless HTTP with JSON responses. Keep the caller's
 // initialization, request IDs and tool schemas intact across the bridge.
+async function abortable<T>(work: Promise<T>, signal: AbortSignal) {
+  if (signal.aborted) { void work.catch(() => {}); throw signal.reason }
+  let onAbort = () => {}
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  try { return await Promise.race([work, aborted]) }
+  finally { signal.removeEventListener('abort', onAbort) }
+}
+
 async function connect(endpoint: Awaited<ReturnType<typeof discover>>) {
   const transport = new StdioServerTransport()
   const pending = new Map<RequestId, AbortController>()
   const stopped = new AbortController()
+  const port = String(endpoint.port)
   transport.onclose = () => stopped.abort()
   process.stdin.once('end', () => void transport.close())
   transport.onerror = () => console.error('STDIO 消息无效')
+
+  // Only read-only requests with no side effects may be re-probed and replayed.
+  // Writes, including dsh_send, must never be replayed automatically.
+  function replayable(message: JSONRPCMessage) {
+    if (!('method' in message)) return false
+    if (message.method === 'tools/list') return true
+    if (message.method !== 'tools/call') return false
+    const name = (message.params as { name?: unknown } | undefined)?.name
+    return name === 'dsh_list' || name === 'dsh_models' ||
+      name === 'dsh_sessions' || name === 'dsh_session_get'
+  }
 
   async function forward(message: JSONRPCMessage) {
     if (!('method' in message)) return
@@ -24,29 +47,90 @@ async function connect(endpoint: Awaited<ReturnType<typeof discover>>) {
     const id = 'id' in message ? message.id : undefined
     if (id !== undefined) pending.set(id, controller)
     const timeout = AbortSignal.timeout(60000)
-    try {
-      const response = await fetch(endpoint.url, {
-        method: 'POST', redirect: 'error',
-        headers: {
-          Authorization: endpoint.authorization, 'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream'
-        },
-        body: JSON.stringify(message),
-        signal: AbortSignal.any([controller.signal, stopped.signal, timeout])
-      })
-      if (!response.ok || id === undefined) {
-        await response.body?.cancel()
-        if (!response.ok) throw new Error()
-        return
+    const signal = AbortSignal.any([controller.signal, stopped.signal, timeout])
+    const cancelled = () => controller.signal.aborted || stopped.signal.aborted
+    const mayRetry = id !== undefined && replayable(message)
+    const report = async (text: string) => {
+      if (id !== undefined && !cancelled()) {
+        await transport.send({ jsonrpc: '2.0', id, error: { code: -32603, message: text } })
       }
-      const reply = JSONRPCMessageSchema.parse(await response.json())
-      if ('method' in reply || reply.id !== id) throw new Error()
-      if (!controller.signal.aborted && !stopped.signal.aborted) await transport.send(reply)
-    } catch {
-      if (id !== undefined && !controller.signal.aborted && !stopped.signal.aborted) {
-        await transport.send({ jsonrpc: '2.0', id, error: {
-          code: -32603, message: (timeout.aborted ? '请求超时' : 'DSH 连接失败') + '，请重新连接并检查任务状态，未自动重试'
-        } })
+    }
+
+    async function attempt(auth: Awaited<ReturnType<typeof discover>>):
+      Promise<'ok' | 'retry' | 'timeout' | 'cancelled' | 'unauthorized' | 'failed'> {
+      let response: Response
+      try {
+        response = await fetch(auth.url, {
+          method: 'POST', redirect: 'error',
+          headers: {
+            Authorization: auth.authorization, 'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            'x-dsh-project': encodeURIComponent(process.env.DSH_PROJECT_ROOT ?? process.cwd())
+          },
+          body: JSON.stringify(message),
+          signal
+        })
+      } catch {
+        if (cancelled()) return 'cancelled'
+        if (timeout.aborted) return 'timeout'
+        return mayRetry ? 'retry' : 'failed'
+      }
+      if (response.status === 401) {
+        await response.body?.cancel()
+        return mayRetry ? 'retry' : 'unauthorized'
+      }
+      if (!response.ok) {
+        await response.body?.cancel()
+        return 'failed'
+      }
+      if (id === undefined) {
+        await response.body?.cancel()
+        return 'ok'
+      }
+      let raw: unknown
+      try { raw = await response.json() } catch (error) {
+        if (cancelled()) return 'cancelled'
+        if (timeout.aborted) return 'timeout'
+        return mayRetry && !(error instanceof SyntaxError) ? 'retry' : 'failed'
+      }
+      try {
+        const reply = JSONRPCMessageSchema.parse(raw)
+        if ('method' in reply || reply.id !== id) return 'failed'
+        if (cancelled()) return 'cancelled'
+        await transport.send(reply)
+        return 'ok'
+      } catch {
+        return 'failed'
+      }
+    }
+
+    try {
+      for (let tries = 0; ; tries++) {
+        let auth: Awaited<ReturnType<typeof discover>>
+        try {
+          // Re-authenticate on every send: the plugin may have reloaded on this
+          // port, and an occupied port must never receive the request body.
+          auth = await abortable(discover(port), signal)
+        } catch {
+          if (cancelled()) return
+          await report(timeout.aborted
+            ? (tries ? '请求超时，重试请求未发送，请重新连接' : '请求超时，未发送，请重新连接')
+            : tries ? 'DSH 连接失败，重试请求未发送，请重新连接'
+              : 'DSH 连接失败，请求未发送，请重新连接')
+          return
+        }
+        const outcome = await attempt(auth)
+        if (outcome === 'ok' || outcome === 'cancelled') return
+        if (outcome === 'timeout') {
+          await report(tries ? '请求超时，已自动重试一次，请重新连接并检查任务状态'
+            : '请求超时，请重新连接并检查任务状态，未自动重试')
+          return
+        }
+        if (outcome === 'retry' && tries === 0) continue
+        await report(tries ? 'DSH 连接失败，已自动重试一次，请重新连接并检查任务状态'
+          : outcome === 'unauthorized' ? 'DSH 认证失败，请重新连接并检查任务状态，未自动重试'
+            : 'DSH 连接失败，请重新连接并检查任务状态，未自动重试')
+        return
       }
     } finally {
       if (id !== undefined) pending.delete(id)
@@ -89,9 +173,14 @@ async function main() {
     try {
       await client.connect(transport, { timeout: 10000 })
       const { tools } = await client.listTools(undefined, { timeout: 10000 })
-      if (!['models', 'spawn', 'wait', 'list', 'cancel', 'close'].every(id => tools.some(t => t.name === 'dsh_' + id))) throw new Error()
+      const missing = ['models', 'spawn', 'send', 'respond', 'wait', 'list', 'cancel', 'close', 'sessions', 'session_get']
+        .map(id => 'dsh_' + id).filter(name => !tools.some(tool => tool.name === name))
+      if (missing.length) throw new Diagnostic('当前 DSH 缺少工具 ' + missing.join(', ') + '，请更新并重载插件')
       console.log('STDIO 工具发现通过')
-    } catch { throw new Diagnostic('无法通过已安装代理列出工具，请检查路径和插件版本') }
+    } catch (error) {
+      if (error instanceof Diagnostic) throw error
+      throw new Diagnostic('无法通过已安装代理列出工具，请检查路径和插件版本')
+    }
     finally { await client.close() }
   }
 }

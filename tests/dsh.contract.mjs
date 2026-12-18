@@ -29,11 +29,12 @@ test('DSH model projection, controller prompt admission and wait contract', asyn
     inbox: { nextStep: [], nextTurn: [] },
     followup(message) {
       assert.equal(model.current().model, 'flash')
-      assert.equal(message.content[0].text, 'hello')
-      session.append('turn/start', { turn: 1 })
+      const turn = events.filter(e => e.type === 'turn/start').length + 1
+      const text = message.content[0].text
+      session.append('turn/start', { turn })
       session.append('user/message', message)
-      session.append('assistant/message', { turn: 1, message: { content: [{ type: 'text', text: 'ok' }] } })
-      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      session.append('assistant/message', { turn, message: { content: [{ type: 'text', text: 'ok ' + text }] } })
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
     }
   }
   const ctx = {
@@ -43,6 +44,7 @@ test('DSH model projection, controller prompt admission and wait contract', asyn
   }
   const agents = { createSession: async () => ({ agent }), resolveAgent: async () => ({ agent }) }
   const stateController = new StateController(ctx, { assistantOutput: async () => ({ records: [] }) })
+  stateController.readState = async () => ({ running: false, queue: [], pendingInput: [] })
   stateController.listen = () => ({
     async *observeStates() {
       yield { state: { active: false, running: false, pendingInput: [], cursor: session.seq - 1 } }
@@ -53,12 +55,34 @@ test('DSH model projection, controller prompt admission and wait contract', asyn
   const sessionController = Object.assign(Object.create(SessionController.prototype), {
     ctx, agents, commands: new SessionCommandController(ctx, agents, process.cwd()), stateController
   })
-  const llm = { isModelInCatalog: async () => true, resolveCallConfig: async () => ({}) }
+  const { LlmRuntime } = await load('dsh-llm/lib/index.js')
+  const reasoning = { efforts: [{ id: 'deep', name: 'Deep' }], defaultEffort: 'deep' }
+  const llm = Object.assign(Object.create(LlmRuntime.prototype), {
+    registration: provider => ({
+      provider: { id: provider },
+      adapter: { resolveModel: async (provider, id) => ({ provider, id, name: 'Flash', reasoning, defaultMaxTokens: 4096 }) }
+    }),
+    isModelInCatalog: async () => true
+  })
   const tasks = new Sessions({ sessionController, llm }, () => ({ limit: 1 }))
   const signal = new AbortController().signal
-  const { taskId } = await tasks.spawn(process.cwd(), 'hello', { provider: 'local', model: 'flash' }, signal)
+  const selection = { provider: 'local', model: 'flash' }
+  await assert.rejects(tasks.spawn(process.cwd(), 'hello', { ...selection, reasoningEffort: 'invalid' }, signal),
+    /does not support reasoning effort/)
+  assert.equal(events.length, 0)
+  const { taskId, model: effective } = await tasks.spawn(process.cwd(), 'hello', selection, signal)
+  assert.deepEqual(effective, { ...selection, reasoningEffort: 'deep' })
   assert.equal(defaults.model, 'pro')
-  assert.equal((await tasks.wait(taskId, 1000, signal)).text, 'ok')
+  const { realpath } = await import('node:fs/promises')
+  const project = await realpath(process.cwd())
+  assert.equal((await tasks.wait(taskId, 1000, signal)).text, 'ok hello')
+  for (const text of ['review', 'repair']) {
+    const run = await tasks.send(agent.id, text, signal, project)
+    assert.equal(run.sessionId, agent.id)
+    assert.deepEqual(run.model, effective)
+    assert.equal((await tasks.wait(run.taskId, 1000, signal)).text, 'ok ' + text)
+  }
+  assert.equal(events.filter(e => e.type === 'model/selection').length, 1)
 })
 
 test('Cordis loads the plugin and releases its listener on disposal', async () => {
@@ -138,8 +162,8 @@ test('DSH SettingsForms discovers the plugin and writes all delegation settings'
   })
   const [view] = settings.describe({ redactSecrets: true })
   assert.equal(view?.ns, name)
-  assert.deepEqual(view.value, { limit: 4, port: 47821, defaultProvider: '', defaultModel: '', allowOverride: true })
-  const changed = { limit: 2, port: 47822, defaultProvider: 'local', defaultModel: 'flash', allowOverride: false }
+  assert.deepEqual(view.value, { limit: 4, port: 47821, defaultProvider: '', defaultModel: '', defaultReasoningEffort: '', allowOverride: true })
+  const changed = { limit: 2, port: 47822, defaultProvider: 'local', defaultModel: 'flash', defaultReasoningEffort: 'deep', allowOverride: false }
   await settings.mutate(name, Object.entries(changed).map(([key, value]) =>
     ({ op: 'set', path: [key], value })), view.revision)
   assert.deepEqual(settings.describe()[0].value, changed)
@@ -163,12 +187,25 @@ test('DSH gateway manages MCP and Skill only for the owner', async t => {
   new TypertRegistry(ctx)
   ctx.provide('remoteAccess', { decide: () => ({ kind: 'allow' }) })
   const gateway = new TypertGatewayService(ctx, TypertGatewayService.Config({}))
-  await ctx.inject(['typert'], registerManagement)
+  const reads = []
+  const tasks = { board(sessionId) {
+    reads.push(sessionId)
+    return sessionId && sessionId !== 'owned' ? [] : [{ sessionId: 'owned', runCount: 2 }]
+  } }
+  await ctx.inject(['typert'], scope => registerManagement(scope, tasks))
   const signal = new AbortController().signal
   const call = (action, kind = 'owner', client = 'cursor') => gateway.invokeRpc(
     'dshAgentClients/execute', { args: { action, client } }, signal, { signal, principal: { kind } })
   assert.equal(gateway.claimsEndpoint('dshAgentClients/execute'), true)
   assert.equal((await call('setup', 'guest')).ok, false)
+  assert.equal((await call('board', 'guest', '')).ok, false)
+  assert.deepEqual(reads, [])
+  for (const target of ['', 'owned', 'ordinary-gui']) {
+    const result = await call('board', 'owner', target)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.deepEqual(result.value.rows, target === 'ordinary-gui' ? [] : [{ sessionId: 'owned', runCount: 2 }])
+  }
+  assert.deepEqual(reads, [undefined, 'owned', 'ordinary-gui'])
   const status = await call('status')
   assert.equal(status.ok, true, JSON.stringify(status))
   assert.equal(status.value.clients.length, 5)
@@ -177,4 +214,65 @@ test('DSH gateway manages MCP and Skill only for the owner', async t => {
   assert.equal((await row('setup')).mcp, 'ready')
   assert.equal((await row('update')).skill, 'ready')
   assert.equal((await row('uninstall')).mcp, 'missing')
+})
+
+test('DSH question waterfall keeps the desktop card live until the MCP answer wins', async () => {
+  const { Context } = await load('cordis/lib/index.js')
+  const { UserQuestionService } = await load('dsh-user-questions/lib/index.js')
+  const { TypertRegistry } = await load('dsh-typert-registry/lib/index.js')
+  const { TypertGatewayService } = await load('dsh-api-gateway/lib/index.js')
+  const remotes = await load('dsh-api-remotes/lib/index.js')
+  const ctx = new Context()
+  new TypertRegistry(ctx)
+  ctx.provide('remoteAccess', { decide: () => ({ kind: 'allow' }) })
+  const gateway = new TypertGatewayService(ctx, TypertGatewayService.Config({}))
+  const remoteFiber = ctx.plugin(remotes)
+  await remoteFiber
+  const events = []
+  const agent = {
+    ctx, id: 'owned', session: { id: 'owned', header: {}, seq: 0, snapshotEvents: () => events },
+    model: { current: () => ({ provider: 'local', model: 'test' }) }
+  }
+  ctx.provide('agents', { get: () => agent })
+  const questions = Object.assign(Object.create(UserQuestionService.prototype), { ctx })
+  const state = () => ({
+    running: true, queue: [], pendingInput: gateway.getPendingRemoteEvents().map(() => 'question')
+  })
+  const tasks = new Sessions({
+    llm: { resolveCallConfig: async () => ({}) },
+    sessionController: {
+      create: async () => ({ sessionId: agent.id }),
+      resolveAgent: async () => ({ agent }),
+      prompt: async ({ requestId }) => {
+        events.push({ type: 'turn/start', data: { turn: 1 } },
+          { type: 'user/message', data: { source: { kind: 'user', rpcId: requestId } } })
+        return { accepted: true }
+      },
+      state, wait: async () => ({ reason: 'input-required', state: state() })
+    }
+  }, () => ({ limit: 1 }))
+  ctx.on('user-questions/request', (request, next) => tasks.onQuestion(request, next),
+    { global: true, prepend: true })
+  const controller = new AbortController()
+  const { signal } = controller
+  const { taskId } = await tasks.spawn(process.cwd(), 'test', undefined, signal)
+  try {
+    const batch = [{ id: 'one', question: 'Format?' }]
+    events.push({ type: 'tool/call', data: { name: 'ask_user_question', callId: 'call',
+      arguments: JSON.stringify({ questions: batch }) } })
+    const result = questions.ask({ agent, signal, questions: batch })
+    result.catch(() => {})
+    await new Promise(setImmediate)
+    assert.equal(gateway.getPendingRemoteEvents().length, 1)
+    const prompt = await tasks.wait(taskId, 100, signal)
+    assert.equal(prompt.kind, 'question')
+    const answers = [{ id: 'one', selected: [], custom: 'JSON' }]
+    await tasks.respond(taskId, prompt.requestId, answers, signal)
+    assert.deepEqual(await result, { answers })
+    assert.equal(signal.aborted, false)
+    assert.equal(gateway.getPendingRemoteEvents().length, 0)
+  } finally {
+    controller.abort()
+    await remoteFiber.dispose()
+  }
 })

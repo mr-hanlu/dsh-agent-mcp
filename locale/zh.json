@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Agent MCP",
-    "description": "让 Codex 等外部客户端向 DSH 委派任务。在此页或「设置 → DSH Agent MCP」配置并行数和默认模型。"
+    "description": "让 Codex 等外部客户端向 DSH 委派任务。在此页或「设置 → DSH Agent MCP」配置并行数、默认模型与思考等级。"
   }
 }
