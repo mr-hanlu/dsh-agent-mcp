@@ -5,14 +5,14 @@ import { clients, target, jsonConfig, jsonEntry, type Target, type ClientId } fr
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { parse, stringify } from 'smol-toml'
+import { codexConfig } from './codex-config.js'
 import { z } from 'zod'
 import { Diagnostic, validPort } from './connection.js'
 
 const source = fileURLToPath(new URL('../skills/dsh-delegate/', import.meta.url))
 const cli = fileURLToPath(new URL('./cli.js', import.meta.url))
 const schema = z.object({
-  format: z.literal(1), node: z.string(), cli: z.string(), skill: z.string(),
+  format: z.literal(1), parked: z.record(z.string(), z.unknown()).optional(), node: z.string(), cli: z.string(), skill: z.string(),
   config: z.string().optional(), digest: z.string(), port: z.string().refine(validPort).optional()
 })
 type State = z.infer<typeof schema>
@@ -59,53 +59,70 @@ function digest(dir: string) {
   return hash.digest('hex')
 }
 
-function entry(state: State) {
-  return { command: state.node, args: [state.cli, 'connect', ...(state.port ? ['--port', state.port] : [])], tool_timeout_sec: 65 }
-}
-function block(state: State) {
-  return '\n# BEGIN dsh-agent-mcp\n[mcp_servers.dsh_agent]\n' + stringify(entry(state)).trimEnd() + '\n# END dsh-agent-mcp\n'
-}
-function toml(text: string) {
-  try { return parse(text) as { mcp_servers?: Record<string, unknown> } }
-  catch { throw new Diagnostic('无法安全解析 config.toml，请检查 TOML 语法和同名配置') }
-}
-
-function definition(id: ClientId, state: State) {
-  const { command, args } = entry(state)
-  return id === 'codex' ? parse(stringify(entry(state))) : jsonEntry(id, command, args)
+type Entry = Record<string, unknown>
+const remoteKeys = ['url', 'serverUrl', 'httpUrl', 'transport', 'headers', 'headersHelper', 'oauth', 'bearer_token_env_var']
+function registration(id: ClientId, state: State): Entry {
+  const args = [state.cli, 'connect', ...(state.port ? ['--port', state.port] : [])]
+  return jsonEntry(id, state.node, args)
 }
 
 function inspect(paths: Target) {
   const { id, config, skill, stateFile, alternate } = paths
   const raw = read(stateFile)
   const original = read(config)
-  const text = original ?? ''
-  const json = id === 'codex' ? undefined : jsonConfig(id, original)
-  const parsed = json ? undefined : toml(text)
-  const existing = json ? json.existing : parsed?.mcp_servers?.dsh_agent
-  const state = raw === undefined ? undefined : schema.parse(JSON.parse(raw))
-  const segment = state ? block(state) : ''
-  const mcp = !state ? existing === undefined ? 'missing' : 'conflict'
-    : (state.config ?? config) === config && (json || text.includes(segment)) &&
-      isDeepStrictEqual(json && existing ? JSON.parse(JSON.stringify(existing)) : existing, definition(id, state)) ? 'ready' : 'conflict'
-  const skillStatus = !state ? stat(skill) || (alternate && stat(alternate)) ? 'conflict' : 'missing'
-    : state.skill === skill && stat(skill)?.isDirectory() && digest(skill) === state.digest ? 'ready' : 'conflict'
-  function render(next?: State) {
-    if (json) return json.render(next && definition(id, next))
-    const base = state ? text.replace(segment, '') : text
-    if (state && parsed?.mcp_servers) {
-      delete parsed.mcp_servers.dsh_agent
-      const remaining = toml(base)
-      if (!Object.keys(parsed.mcp_servers).length && !remaining.mcp_servers) delete parsed.mcp_servers
-      if (!isDeepStrictEqual(parsed, remaining)) throw new Diagnostic('移除配置会影响其他条目，已停止')
-    }
-    const result = next ? base + block(next) : base
-    if (next && !isDeepStrictEqual(toml(result).mcp_servers?.dsh_agent, definition(id, next))) throw new Diagnostic('无法安全添加 MCP 配置')
-    return result
+  const file = id === 'codex' ? codexConfig(original ?? '') : jsonConfig(id, original)
+  let state: State | undefined
+  if (raw !== undefined) {
+    try { state = schema.parse(JSON.parse(raw)) } catch { /* Repair can rebuild a broken manifest. */ }
   }
-  return { original, state, mcp, skillStatus, render }
-}
+  const park = id === 'claude' || id === 'cursor'
+  const saved = park ? state?.parked : undefined
+  const existing = file.existing === undefined ? saved : file.existing
+  const current: Entry = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {}
+  const expected = state && registration(id, state)
+  const matches = expected && current.command !== undefined &&
+    isDeepStrictEqual(current.command, expected.command) && isDeepStrictEqual(current.args, expected.args) &&
+    (current.type ?? 'stdio') === (expected.type ?? 'stdio') &&
+    !remoteKeys.some(key => key in current && !(key === 'transport' && current[key] === 'stdio'))
+  const negative = id === 'antigravity' || (id === 'opencode' && 'nested' in file && file.nested)
+  const off = saved !== undefined || current.disabled === true || current.enabled === false
+  const mcp = !state ? existing === undefined && raw === undefined ? 'missing' : 'conflict'
+    : (state.config ?? config) !== config || !matches || (saved && file.existing !== undefined) ? 'conflict'
+    : off ? 'disabled' : 'ready'
+  const info = stat(skill)
+  if (info && !info.isDirectory()) throw new Diagnostic('Skill 路径不是普通目录，请检查 ' + skill)
+  const fingerprint = info && digest(skill)
+  const skillStatus = !state ? info || (alternate && stat(alternate)) ? 'conflict' : 'missing'
+    : state.skill === skill && fingerprint === state.digest ? 'ready' : 'conflict'
+  const error = raw !== undefined && !state ? '安装记录损坏'
+    : mcp === 'conflict' ? !state ? '已有同名 MCP，缺少安装记录' : existing === undefined ? 'MCP 条目缺失' : 'MCP 启动配置与安装记录不一致'
+    : skillStatus === 'conflict' ? info ? '同名 Skill 已存在或内容已修改' : 'Skill 缺失或路径已变化' : undefined
 
+  function render(next?: State, enabled = !off) {
+    if (!next) return file.render(undefined)
+    const value: Entry = { ...current, ...registration(id, next) }
+    for (const key of remoteKeys) if (key !== 'transport' || value[key] !== 'stdio') delete value[key]
+    if (id === 'opencode') delete value.args
+    else if (value.type !== 'stdio') delete value.type
+    if (id === 'codex') value.tool_timeout_sec ??= 65
+    if (park) {
+      if (enabled) {
+        if ('disabled' in value) value.disabled = false
+        if ('enabled' in value) value.enabled = true
+      }
+      if (!enabled) next.parked = value
+      else delete next.parked
+      return file.render(enabled ? value : undefined)
+    }
+    const flag = negative ? 'disabled' : 'enabled'
+    if (!enabled || 'enabled' in value || 'disabled' in value) {
+      delete value[negative ? 'enabled' : 'disabled']
+      value[flag] = negative ? !enabled : enabled
+    }
+    return file.render(value)
+  }
+  return { original, state, mcp, skillStatus, render, fingerprint, raw, error }
+}
 function checked(paths: Target) {
   const view = inspect(paths)
   if (view.mcp === 'conflict' || view.skillStatus === 'conflict') {
@@ -142,18 +159,22 @@ function installationIssue(state: State) {
 
 export function clientStatus() {
   return clients.map(id => {
+    let config = ''
     try {
-      const { state, mcp, skillStatus } = inspect(target(id))
+      const paths = target(id)
+      config = paths.config
+      const { state, mcp, skillStatus, error } = inspect(paths)
       const stale = !!state && !!installationIssue(state)
-      return { id, mcp, skill: skillStatus, stale }
+      return { id, mcp, skill: skillStatus, stale, error }
     } catch (e) {
-      return { id, mcp: 'conflict', skill: 'unknown', error: e instanceof Diagnostic ? e.message : '无法读取客户端配置' }
+      return { id, mcp: 'invalid', skill: 'unknown', error: [e instanceof Diagnostic ? e.message : '无法读取客户端配置', config].filter(Boolean).join(' · ') }
     }
   })
 }
 
 export function installed(id: ClientId) {
-  const { state } = checked(target(id))
+  const { state, mcp } = checked(target(id))
+  if (mcp === 'disabled') throw new Diagnostic('MCP 已禁用，请先启用')
   const issue = state && installationIssue(state)
   if (issue) throw new Diagnostic(issue + '，请执行 update ' + id)
   return state
@@ -167,7 +188,7 @@ function atomic(path: string, text: string) {
   } finally { rmSync(tmp, { force: true }) }
 }
 
-export function manage(action: 'setup' | 'update' | 'uninstall', id: ClientId, port?: string) {
+export function manage(action: 'setup' | 'update' | 'uninstall' | 'enable' | 'disable' | 'repair', id: ClientId, port?: string) {
   const paths = target(id)
   const { managed, config, skill, stateFile } = paths
   mkdirSync(managed, { recursive: true, mode: 0o700 })
@@ -175,40 +196,45 @@ export function manage(action: 'setup' | 'update' | 'uninstall', id: ClientId, p
   const lock = join(managed, 'install.lock')
   try { mkdirSync(lock) } catch { throw new Diagnostic('安装目录已锁定，请检查其他安装进程和 install.lock') }
   try {
-    const { original, render, state } = checked(paths)
+    const { original, render, state, raw, fingerprint } = action === 'repair' ? inspect(paths) : checked(paths)
+    const toggle = action === 'enable' || action === 'disable'
+    if (!state && toggle) throw new Diagnostic('请先接入客户端')
     if (!state && action === 'uninstall') return '尚未安装'
     if (!state && action === 'update') throw new Diagnostic('请先执行 setup ' + id)
-    const next: State | undefined = action === 'uninstall' ? undefined : {
+    const next: State | undefined = action === 'uninstall' ? undefined : toggle && state ? { ...state } : {
       format: 1, node: runtime(), cli, skill, config, digest: digest(source), port: port ?? state?.port
     }
-    if (state && next && isDeepStrictEqual(state, schema.parse(JSON.parse(JSON.stringify(next))))) return '已安装，无需更改'
-    const result = render(next)
+    if (!toggle && action !== 'repair' && state && next && isDeepStrictEqual(state, schema.parse(JSON.parse(JSON.stringify(next))))) return '已安装，无需更改'
+    const result = render(next, toggle ? action === 'enable' : undefined)
+    const changeSkill = !toggle && (!next || fingerprint !== next.digest)
+    const changeConfig = result !== (original ?? '')
     mkdirSync(dirname(config), { recursive: true, mode: 0o700 })
     const backup = mkdtempSync(join(managed, 'backup-'))
     if (original !== undefined) writeFileSync(join(backup, basename(config)), original, { mode: 0o600 })
-    if (state) {
-      cpSync(stateFile, join(backup, 'install.json'))
-      cpSync(skill, join(backup, 'dsh-delegate'), { recursive: true })
-    }
+    if (raw !== undefined) cpSync(stateFile, join(backup, 'install.json'))
+    if (changeSkill && fingerprint) cpSync(skill, join(backup, 'dsh-delegate'), { recursive: true })
     mkdirSync(dirname(skill), { recursive: true })
     const stage = mkdtempSync(join(dirname(skill), '.dsh-install-'))
     const old = join(stage, 'old')
     const fresh = join(stage, 'new')
     let configChanged = false, skillChanged = false, retainStage = false
     try {
-      if (next) {
+      if (next && changeSkill) {
         cpSync(source, fresh, { recursive: true })
         if (digest(fresh) !== next.digest || !read(join(fresh, 'SKILL.md'))) throw new Diagnostic('Skill 复制验证失败')
       }
-      if (read(config) !== original || (state ? digest(skill) !== state.digest : stat(skill))) throw new Diagnostic('安装期间文件发生变化')
-      if (state) renameSync(skill, old)
-      if (next) { renameSync(fresh, skill); skillChanged = true }
-      atomic(config, result)
-      configChanged = true
+      if (read(config) !== original || read(stateFile) !== raw || (stat(skill) && digest(skill)) !== fingerprint) throw new Diagnostic('安装期间文件发生变化')
+      if (changeSkill && fingerprint) renameSync(skill, old)
+      if (next && changeSkill) { renameSync(fresh, skill); skillChanged = true }
+      if (changeConfig) {
+        atomic(config, result)
+        configChanged = true
+      }
       if (next) atomic(stateFile, JSON.stringify(next))
       else rmSync(stateFile)
     } catch (error) {
       try {
+        if (configChanged && read(config) !== result) throw new Diagnostic('配置已被其他程序修改')
         if (configChanged) original === undefined ? rmSync(config) : atomic(config, original)
         if (skillChanged) renameSync(skill, fresh)
         if (stat(old)) renameSync(old, skill)
@@ -219,6 +245,7 @@ export function manage(action: 'setup' | 'update' | 'uninstall', id: ClientId, p
         rmSync(stage, { recursive: true, force: true })
       }
     }
+    if (toggle) return (action === 'enable' ? '已启用 ' : '已禁用 ') + id
     return (next ? '已配置 dsh_agent 和 dsh-delegate，请重启 ' + id : '已卸载 ' + id + ' 集成') + '。备份 ' + backup
   } finally { rmSync(lock, { recursive: true, force: true }) }
 }

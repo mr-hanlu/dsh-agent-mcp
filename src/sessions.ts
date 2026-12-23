@@ -1,5 +1,7 @@
+import { executionReport, reportInstructions } from './report.js'
 import { Questions, matchesLegacyQuestion, type Answers } from './questions.js'
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
 import {
@@ -8,7 +10,7 @@ import {
 } from './history.js'
 
 type Reasoning = { efforts: { id: string; name: string }[]; defaultEffort?: string }
-type Message = { source: { kind: string; rpcId?: string } }
+type Message = { source: { kind: string; rpcId?: string; form?: string } }
 type Event =
   | { type: 'user/message'; data: Message }
   | { type: 'tool/call'; data: { name: string; callId: string; arguments: string } }
@@ -20,8 +22,14 @@ type Event =
       message: { content: { type: string; text?: string }[] }
     } }
 
+export type DelegationSession = {
+  id: string
+  header?: { origin?: string; parentSession?: string }
+  snapshotEvents(offset: number): Event[]
+}
+
 type Agent = {
-  session: { id: string; seq: number; snapshotEvents(offset: number): Event[] }
+  session: DelegationSession & { seq: number }
   model: { select(selection: Selection): void; current(): Selection | undefined }
 }
 type Address = { sessionId: string }
@@ -29,6 +37,7 @@ export type QuestionRequest = {
   agent?: Agent; signal?: AbortSignal; questions: unknown; wait?: { callId?: string }
 }
 export interface Host {
+  get?(service: 'agents'): { get(id: string): Agent | undefined } | undefined
   llm: {
     listProviders(): { id: string }[]
     listModels(provider: string): Promise<{ id: string; name: string }[]>
@@ -45,7 +54,7 @@ export interface Host {
     wait(request: Address & { afterSeq: number; timeoutMs: number; maxMessages: number },
       signal: AbortSignal): Promise<{ reason: string; state: { cursor: number; queue?: unknown[]; pendingInput?: unknown[] } }>
     state(request: Address, signal: AbortSignal): Promise<{
-      running: boolean; queue: unknown[] | null; pendingInput: unknown[]
+      running: boolean; queue: unknown[] | null; pendingInput: unknown[]; cursor?: number
     }>
     cancel(request: Address): Promise<unknown>
   }
@@ -66,7 +75,10 @@ export function outcome(events: Event[], id: string) {
         mixed = false
         break
       case 'user/message':
-        if (event.data.source.rpcId === id) ours = true
+        if (event.data.source.rpcId === id) {
+          if (ours || turn === undefined) return { status: 'ambiguous' }
+          ours = true
+        }
         else if (['user', 'retry'].includes(event.data.source.kind)) mixed = true
         break
       case 'assistant/message':
@@ -75,7 +87,7 @@ export function outcome(events: Event[], id: string) {
         }
         break
       case 'turn/end':
-        if (!ours) break
+        if (!ours) { turn = undefined; break }
         if (mixed || event.data.turn !== turn) return { status: 'ambiguous' }
         const status = event.data.reason.kind
         if (status !== 'completed') return { status }
@@ -85,19 +97,53 @@ export function outcome(events: Event[], id: string) {
   return undefined
 }
 
-// Unlike outcome, an append must also reject anything that happened after the
-// turn ended. Another user or retry input means this session has moved on.
-function finishedTurn(events: Event[], id: string): { status: string } | undefined {
-  // Only one complete turn may have occurred since the recorded offset.
-  const boundaries = events.filter(e => e.type === 'turn/start' || e.type === 'turn/end')
-  if (boundaries.length !== 2 || boundaries[0].type !== 'turn/start' || boundaries[1].type !== 'turn/end')
-    return undefined
-  const inputs = events.filter(e => e.type === 'user/message' &&
-    (e.data.source.rpcId === id || ['user', 'retry'].includes(e.data.source.kind)))
-  if (inputs.length !== 1) return undefined
+function missingSession(error: unknown) {
+  return error instanceof Error && 'code' in error && error.code === 'session/not-found'
+}
+
+// DSH also stores automatic context as user/message. Keep these events in
+// the revision, but do not count them as another person entering the turn.
+function automaticContext({ kind, rpcId, form }: Message['source']) {
+  return rpcId === undefined && (kind === 'runtime-context' || kind === 'skill-catalog' ||
+    kind === 'time-context' || (kind === 'plugin:hindsight' && form === 'recall'))
+}
+
+function singleOpenTurn(events: Event[], taskId: string) {
+  const inputs = events.filter(e => e.type === 'user/message').filter(e => !automaticContext(e.data.source))
+  return events.filter(e => e.type === 'turn/start').length === 1 &&
+    !events.some(e => e.type === 'turn/end') && inputs.length === 1 &&
+    inputs[0].data.source.rpcId === taskId
+}
+
+// The original delegation must own the first complete turn exclusively.
+// A later complete user turn changes context, never ownership of that result.
+function continuation(events: Event[], id: string) {
+  let open: number | undefined
+  let hasInput = false
+  let turns = 0
+  for (const event of events) {
+    if (event.type === 'turn/start') {
+      if (open !== undefined) return
+      open = event.data.turn
+      hasInput = false
+    } else if (event.type === 'user/message') {
+      if (automaticContext(event.data.source)) continue
+      const { kind, rpcId } = event.data.source
+      if (open === undefined || hasInput) return
+      if (turns === 0 && rpcId !== id) return
+      if (turns > 0 && (kind !== 'user' || rpcId === id)) return
+      hasInput = true
+    } else if (event.type === 'turn/end') {
+      if (open === undefined || event.data.turn !== open || !hasInput) return
+      if (turns > 0 && event.data.reason.kind !== 'completed') return
+      open = undefined
+      turns++
+    }
+  }
+  if (open !== undefined || !turns) return
   const result = outcome(events, id)
-  if (!result || result.status === 'ambiguous') return undefined
-  return { status: result.status }
+  if (!result || result.status === 'ambiguous') return
+  return { status: result.status, additionalTurns: turns - 1 }
 }
 
 function publicReasoning(info: unknown): Reasoning | undefined {
@@ -127,24 +173,56 @@ function within(root: string, path: string) {
 }
 
 type Task = StoredTask
+
+// Only summarize attributable facts. A model's report is not a filesystem
+// inventory, and a completed turn is not evidence that the work passed.
+function takeoverFacts(task: Task, events: Event[]) {
+  const turn = continuation(events, task.taskId)
+  if (!turn || turn.additionalTurns) return
+  const result = outcome(events, task.taskId)!
+  if (result.status !== 'completed' || !task.report || result.text === undefined)
+    return { status: result.status, failureSignal: result.status === 'error' || result.status === 'failed' }
+  const parsed = executionReport(result.text, !!result.truncated)
+  if (!parsed.report) return { status: result.status, reportStatus: parsed.reportStatus, failureSignal: false }
+  const { outcome: reportedOutcome, checks, changedFiles } = parsed.report
+  const failedChecks = checks.filter(check => check.status === 'failed').length
+  return {
+    status: result.status, reportStatus: parsed.reportStatus, reportedOutcome,
+    reportedFileCount: changedFiles.length, failedChecks,
+    failureSignal: reportedOutcome === 'blocked' || failedChecks > 0
+  }
+}
+
 type Settings = {
   limit: number
   defaultProvider?: string
   defaultModel?: string
   defaultReasoningEffort?: string
   allowOverride?: boolean
+  delegationStrategy?: 'proactive' | 'balanced' | 'manual'
 }
-export type BoardRow = HistoryRecord & { project: string; runCount: number; awaitingAgent?: boolean }
-export type BoardSession = BoardRow & { runs: HistoryRecord[] }
+type BoardRun = HistoryRecord & Pick<Task, 'client' | 'reportedOutcome'>
+function boardRun(task: Task): BoardRun {
+  return { ...publicRecord(task), ...(task.client && { client: task.client }),
+    ...(task.reportedOutcome && { reportedOutcome: task.reportedOutcome }) }
+}
+export type BoardRow = BoardRun & { displayPath: string; project: string; runCount: number; awaitingAgent?: boolean }
+export type BoardSession = BoardRow & { runs: BoardRun[] }
 export class Sessions {
   private questions = new Questions()
   private active = new Set<string>()
   private tasks = new Map<string, Task>()
   private records = new Map<string, Task>()
   private sending = new Set<string>()
+  private readonly contextKey = randomUUID()
   private creating = 0
   private lastCreated = 0
   constructor(private host: Host, private settings: () => Settings, private historyDir?: string) {}
+
+  policy() {
+    const strategy = this.settings().delegationStrategy
+    return { strategy: strategy ?? 'balanced' }
+  }
 
   async models() {
     const { llm } = this.host
@@ -171,9 +249,73 @@ export class Sessions {
   }
 
   list(scope?: string) {
-    return Array.from(this.tasks)
-      .filter(([, task]) => scope === undefined || task.project === scope)
-      .map(([taskId, { model }]) => ({ taskId, model }))
+    return Array.from(this.tasks.values())
+      .filter(task => scope === undefined || task.project === scope)
+      .map(publicRecord)
+  }
+
+  // Resolve only uncertain handles in the caller's project. Resolving a DSH
+  // agent can load the underlying session, so never do this at plugin startup.
+  async recoverList(scope: string, signal: AbortSignal) {
+    const live = new Map<string, string>()
+    const candidates = [...this.tasks.values()].filter(task =>
+      task.project === scope && !task.closed && task.status === 'unconfirmed')
+    for (const task of candidates) {
+      signal.throwIfAborted()
+      const { sessionId, taskId } = task
+      let events: Event[]
+      let state
+      try {
+        state = await this.host.sessionController.state({ sessionId }, signal)
+        const { session } = await this.agent(sessionId)
+        if (session.id !== sessionId || session.seq <= task.offset) continue
+        events = session.snapshotEvents(task.offset)
+      } catch (error) {
+        signal.throwIfAborted()
+        if (task.status === 'unconfirmed' && !task.closed && missingSession(error)) await this.markMissing(task)
+        continue
+      }
+      signal.throwIfAborted()
+      if (task.closed || task.status !== 'unconfirmed') continue
+      const result = outcome(events, taskId)
+      if (result) {
+        await this.recordStatus(task, result.status, task.report && result.status === 'completed' && result.text
+          ? executionReport(result.text, !!result.truncated).report?.outcome : undefined)
+        if (!state.running && !state.pendingInput.length && !state.queue?.length) this.active.delete(taskId)
+      } else if (singleOpenTurn(events, taskId)) {
+        // A runtime observation can change before the next call. Do not
+        // persist it or reconstruct a question from a previous process.
+        if (state.pendingInput.length) live.set(taskId, 'input-required')
+        else if (state.running) live.set(taskId, 'running')
+      }
+    }
+    signal.throwIfAborted()
+    return this.list(scope).map(row => row.status === 'unconfirmed' && live.has(row.taskId)
+      ? { ...row, status: live.get(row.taskId)! } : row)
+  }
+
+  private async recordStatus(task: Task, status: string, reportedOutcome?: Task['reportedOutcome']) {
+    if (task.status === status && task.reportedOutcome === reportedOutcome) return
+    const oldOutcome = task.reportedOutcome
+    task.reportedOutcome = reportedOutcome
+    const previous = task.status
+    task.status = status
+    try { await this.save(task) }
+    catch (error) {
+      if (task.status === status && task.reportedOutcome === reportedOutcome) {
+        task.status = previous
+        task.reportedOutcome = oldOutcome
+      }
+      throw error
+    }
+  }
+
+  private async markMissing(task: Task) {
+    task.status = 'missing'
+    task.closed = true
+    this.active.delete(task.taskId)
+    this.tasks.delete(task.taskId)
+    await this.save(task)
   }
 
   history(query?: string, scope?: string): HistoryRecord[] {
@@ -214,16 +356,39 @@ export class Sessions {
       if (found) found.push(task)
       else grouped.set(task.sessionId, [task])
     }
-    const rows: (BoardRow & { runs?: HistoryRecord[] })[] = []
+    const home = homedir()
+    const rows: (BoardRow & { runs?: BoardRun[] })[] = []
     for (const [id, found] of grouped) {
       if (sessionId !== undefined && id !== sessionId) continue
       found.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
       const latest = found[found.length - 1]
-      const row: BoardRow & { runs?: HistoryRecord[] } = {
-        ...publicRecord(latest), project: latest.project, runCount: found.length
+      const row: BoardRow & { runs?: BoardRun[] } = {
+        ...boardRun(latest), displayPath: latest.cwd === home ? '~' :
+          latest.cwd.startsWith(home + sep) ? '~' + latest.cwd.slice(home.length) : latest.cwd,
+        project: latest.project, runCount: found.length
       }
       if (this.questions.awaitingAgent(latest.taskId)) row.awaitingAgent = true
-      if (sessionId !== undefined) row.runs = found.map(publicRecord)
+      if (sessionId !== undefined) {
+        // Older indexes have no outcome. Only consult a resident conversation
+        // on explicit detail reads, never load or scan sessions for the list.
+        const runs = found.map(boardRun)
+        if (found.some(task => task.report && !task.reportedOutcome && task.status === 'completed')) {
+          const session = this.host.get?.('agents')?.get(id)?.session
+          if (session?.id === id) {
+            const events = session.snapshotEvents(found[0].offset)
+            found.forEach((task, i) => {
+              if (!task.report || task.reportedOutcome || task.status !== 'completed') return
+              const next = found[i + 1]
+              const result = outcome(events.slice(task.offset - found[0].offset,
+                next ? next.offset - found[0].offset : undefined), task.taskId)
+              if (result?.status === 'completed' && result.text)
+                runs[i].reportedOutcome = executionReport(result.text, !!result.truncated).report?.outcome
+            })
+          }
+        }
+        row.runs = runs
+        if (runs.at(-1)?.reportedOutcome) row.reportedOutcome = runs.at(-1)?.reportedOutcome
+      }
       rows.push(row)
     }
     return rows.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
@@ -274,12 +439,7 @@ export class Sessions {
         } catch (error) {
           signal.throwIfAborted()
           // A capacity check can include other projects. Never forward their errors.
-          if (!(error instanceof Error && 'code' in error && error.code === 'session/not-found')) return
-          task.status = 'missing'
-          task.closed = true
-          this.active.delete(id)
-          this.tasks.delete(id)
-          await this.save(task)
+          if (missingSession(error)) await this.markMissing(task)
         }
       }))
     }
@@ -300,7 +460,8 @@ export class Sessions {
       verify?.()
       sent = true
       ack = await sessionController.prompt({
-        sessionId: task.sessionId, requestId: task.taskId, mode: 'queue', content: [{ type: 'text', text }]
+        sessionId: task.sessionId, requestId: task.taskId, mode: 'queue',
+        content: [{ type: 'text', text: task.report ? text + reportInstructions : text }]
       }, signal)
     } catch (error) {
       if (!sent) {
@@ -328,7 +489,7 @@ export class Sessions {
   }
 
   async spawn(path: string, text: string, selection: Selection | undefined, signal: AbortSignal,
-    scope?: string, title?: string) {
+    scope?: string, title?: string, report = false, client?: Task['client']) {
     const settings = await this.reserve(signal)
     try {
       if (selection && settings.allowOverride === false) throw new Error('Model override disabled. Omit selection.')
@@ -364,7 +525,7 @@ export class Sessions {
       const taskId = randomUUID()
       const offset = agent.session.seq
       const task: Task = {
-        version: 1, taskId, sessionId, title: title?.trim() || DEFAULT_TITLE, cwd, project,
+        version: 1, taskId, sessionId, client, report: report || undefined, title: title?.trim() || DEFAULT_TITLE, cwd, project,
         model, offset, createdAt: this.createdAt(), status: 'unconfirmed', closed: false
       }
       return await this.dispatch(task, text, signal)
@@ -373,7 +534,83 @@ export class Sessions {
     }
   }
 
-  async send(sessionId: string, text: string, signal: AbortSignal, scope: string) {
+  private async idleAgent(sessionId: string, signal: AbortSignal) {
+    const state = await this.host.sessionController.state({ sessionId }, signal)
+    if (state.running || state.pendingInput?.length || state.queue?.length)
+      throw new Error('Session is not idle')
+    signal.throwIfAborted()
+    const agent = await this.agent(sessionId)
+    signal.throwIfAborted()
+    return agent
+  }
+
+  private contextOf(agent: Agent, previous: Task) {
+    const events = agent.session.snapshotEvents(previous.offset)
+    const result = continuation(events, previous.taskId)
+    if (!result) throw new Error('Previous turn is not confirmed complete')
+    // Opaque revision scoped to this plugin instance. No transcript is stored
+    // or returned. Checking the events also catches a same-length rewrite.
+    const revision = result.additionalTurns ? createHmac('sha256', this.contextKey)
+      .update(JSON.stringify([previous.taskId, previous.sessionId, agent.session.seq, events]))
+      .digest('hex') : undefined
+    return { ...result, revision }
+  }
+
+  // Read-only snapshot, not a lease. Never cancel, close or re-dispatch here.
+  async checkTakeover(sessionId: string, taskId: string, scope: string, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const runs = this.sessionRuns(sessionId, scope)
+    const latest = runs.at(-1)!
+    if (latest.taskId !== taskId) throw new Error('Check the latest task ID for this session')
+    const response = (action: 'wait' | 'inspect-session' | 'review-changes', reason: string,
+      facts?: ReturnType<typeof takeoverFacts>, repeatedFailure?: boolean) => {
+      signal.throwIfAborted()
+      const record = this.session(sessionId, scope)
+      if (record.taskId !== taskId || this.sending.has(sessionId))
+        throw new Error('Session changed during takeover check')
+      // Include submissions awaiting acknowledgement as well as open handles.
+      const otherOpenTasks = [...this.records.values()]
+        .filter(row => row.project === scope && !row.closed && row.sessionId !== sessionId)
+        .map(({ taskId, sessionId, cwd, status }) => ({ taskId, sessionId, cwd, lastStatus: status }))
+      return { ...record, takeover: { action, reason, facts, repeatedFailure, otherOpenTasks } }
+    }
+
+    let agent: Agent
+    let state
+    try {
+      agent = await this.agent(sessionId)
+      state = await this.host.sessionController.state({ sessionId }, signal)
+    } catch (error) {
+      return response('inspect-session', missingSession(error) ? 'missing' : 'unavailable')
+    }
+    if (typeof state.running !== 'boolean' || !Array.isArray(state.pendingInput) ||
+      (state.queue !== null && !Array.isArray(state.queue))) return response('inspect-session', 'unavailable')
+    if (state.pendingInput.length) return response('wait', 'input-required')
+    if (state.queue?.length) return response('wait', 'queued')
+    if (state.running) return response('wait', 'running')
+    const { session } = agent
+    if (session.id !== sessionId || session.seq <= latest.offset ||
+      (state.cursor !== undefined && state.cursor !== session.seq - 1))
+      return response('inspect-session', 'unconfirmed')
+    const facts = takeoverFacts(latest, session.snapshotEvents(latest.offset))
+    if (!facts) return response('inspect-session', 'unconfirmed')
+    const previous = runs.at(-2)
+    const prior = facts.failureSignal && previous && previous.offset < latest.offset
+      ? takeoverFacts(previous, session.snapshotEvents(previous.offset).slice(0, latest.offset - previous.offset))
+      : undefined
+    return response('review-changes', 'idle', facts, !!prior?.failureSignal)
+  }
+
+  async checkContext(sessionId: string, scope: string, signal: AbortSignal) {
+    const previous = this.sessionRuns(sessionId, scope).at(-1)!
+    const agent = await this.idleAgent(sessionId, signal)
+    if (this.sending.has(sessionId) || this.sessionRuns(sessionId, scope).at(-1) !== previous)
+      throw new Error('Session changed during check')
+    const { additionalTurns, revision } = this.contextOf(agent, previous)
+    return { ...this.session(sessionId, scope), context: { additionalTurns, revision } }
+  }
+
+  async send(sessionId: string, text: string, signal: AbortSignal, scope: string, confirmContext?: string, report = false, client?: Task['client']) {
     signal.throwIfAborted()
     const runs = this.sessionRuns(sessionId, scope)
     const previous = runs[runs.length - 1]
@@ -385,14 +622,11 @@ export class Sessions {
       if (cwd !== previous.cwd) throw new Error('Delegation cwd changed')
       if (!(await stat(cwd)).isDirectory()) throw new Error('cwd must be a directory')
       signal.throwIfAborted()
-      const state = await this.host.sessionController.state({ sessionId }, signal)
-      if (state.running || state.pendingInput?.length || state.queue?.length)
-        throw new Error('Session is not idle')
-      signal.throwIfAborted()
-      const agent = await this.agent(sessionId)
+      const agent = await this.idleAgent(sessionId, signal)
       const verify = () => {
-        const result = finishedTurn(agent.session.snapshotEvents(previous.offset), previous.taskId)
-        if (!result) throw new Error('Previous turn is not confirmed complete')
+        const result = this.contextOf(agent, previous)
+        if (result.revision !== confirmContext)
+          throw new Error('Session context changed. Check dsh_session_get with checkContext=true and confirm with the user before continuing.')
         return result
       }
       let result = verify()
@@ -409,19 +643,10 @@ export class Sessions {
         signal.throwIfAborted()
         result = verify()
         const offset = agent.session.seq
-        if (previous.status !== result.status) {
-          const old = previous.status
-          previous.status = result.status
-          try {
-            await this.save(previous)
-          } catch (error) {
-            previous.status = old
-            throw error
-          }
-        }
+        await this.recordStatus(previous, result.status, previous.reportedOutcome)
         const taskId = randomUUID()
         const task: Task = {
-          version: 1, taskId, sessionId, title: previous.title, cwd: previous.cwd,
+          version: 1, taskId, sessionId, client, report: report || undefined, title: previous.title, cwd: previous.cwd,
           project: previous.project, model, offset, createdAt: this.createdAt(),
           status: 'unconfirmed', closed: false
         }
@@ -437,6 +662,15 @@ export class Sessions {
     } finally {
       this.sending.delete(sessionId)
     }
+  }
+
+  isDelegatedTurn(session: DelegationSession) {
+    const task = [...this.records.values()].findLast(item => item.sessionId === session.id && !item.closed)
+    if (!task) return false
+    const events = session.snapshotEvents(task.offset)
+    const start = events.findLastIndex(event => event.type === 'turn/start' || event.type === 'turn/end')
+    return events[start]?.type === 'turn/start' && events.some((event, index) =>
+      index > start && event.type === 'user/message' && event.data.source.rpcId === task.taskId)
   }
 
   onQuestion(request: QuestionRequest, next: () => Promise<unknown>) {
@@ -456,10 +690,7 @@ export class Sessions {
         }
         if (calls.size !== 1 || !matchesLegacyQuestion([...calls.values()][0], request.questions)) return false
       }
-      const inputs = events.filter(e => e.type === 'user/message')
-      return events.filter(e => e.type === 'turn/start').length === 1 &&
-        !events.some(e => e.type === 'turn/end') && inputs.length === 1 &&
-        inputs[0].data.source.rpcId === task.taskId
+      return singleOpenTurn(events, task.taskId)
     }
     return this.questions.handle(task.taskId, request, current, next)
   }
@@ -481,14 +712,15 @@ export class Sessions {
     return this.questions.respond(id, requestId, answers)
   }
 
-  async wait(id: string, timeoutMs: number, signal: AbortSignal, scope?: string) {
+  async wait(id: string, timeoutMs: number, signal: AbortSignal, scope?: string, claim = true) {
     const task = this.task(id, scope)
     const { sessionId, offset } = task
     const { reason, state } = await this.host.sessionController.wait({
       sessionId, afterSeq: offset - 1, timeoutMs, maxMessages: 1
     }, signal)
+    signal.throwIfAborted()
     if (reason === 'input-required') {
-      const prompt = await this.promptFor(task, signal, true)
+      const prompt = await this.promptFor(task, signal, claim)
       if (prompt) return { status: reason, kind: 'question', ...prompt }
       return { status: reason, kind: state?.pendingInput?.includes('approval') ? 'approval' : 'desktop' }
     }
@@ -497,17 +729,61 @@ export class Sessions {
     const agent = await this.agent(sessionId)
     const events = agent.session.snapshotEvents(offset).slice(0, state.cursor + 1 - offset)
     const result = outcome(events, id) ?? { status: 'unconfirmed' }
-    if (task.status !== result.status) {
-      const previous = task.status
-      task.status = result.status
-      try {
-        await this.save(task)
-      } catch (error) {
-        task.status = previous
-        throw error
-      }
+    if (task.report && result.status === 'completed' && typeof result.text === 'string') {
+      const { text, ...metadata } = result
+      const parsed = executionReport(text, !!result.truncated)
+      await this.recordStatus(task, result.status, parsed.report?.outcome)
+      return parsed.report ? { ...metadata, ...parsed } : { ...result, ...parsed }
     }
+    await this.recordStatus(task, result.status)
     return result
+  }
+
+  async waitMany(ids: string[], mode: 'any' | 'all', timeoutMs: number, signal: AbortSignal, scope: string) {
+    signal.throwIfAborted()
+    if (new Set(ids).size !== ids.length) throw new Error('Duplicate task IDs')
+    // Validate the whole batch before any wait can claim a question.
+    for (const id of ids) this.task(id, scope)
+
+    const stop = new AbortController()
+    const deadline = AbortSignal.timeout(timeoutMs)
+    const waiting = AbortSignal.any([signal, deadline, stop.signal])
+    const interrupted = new Promise<void>(resolve => {
+      waiting.addEventListener('abort', () => resolve(), { once: true })
+    })
+    type Outcome = Awaited<ReturnType<Sessions['wait']>>
+    const results = new Map<string, Outcome>()
+    const waits = ids.map(async id => {
+      let value: Outcome
+      try {
+        value = await this.wait(id, timeoutMs, waiting, scope, false)
+      } catch {
+        // Do not expose host error details or discard successful siblings.
+        value = { status: 'wait-error' }
+      }
+      if (waiting.aborted) return
+      results.set(id, value)
+      if (mode === 'any' && value.status !== 'timeout') stop.abort()
+    })
+    try {
+      await Promise.race([Promise.all(waits), interrupted])
+      signal.throwIfAborted()
+      const status = deadline.aborted ? 'timeout' : 'pending'
+      return ids.map(taskId => {
+        const value = results.get(taskId)
+        // A sibling may win 'any', or a desktop answer may arrive during
+        // 'all'. Only claim questions that are still live when delivered.
+        if (value && 'requestId' in value && value.requestId) {
+          const prompt = this.questions.prompt(taskId)
+          if (prompt?.requestId !== value.requestId) return { taskId, status: 'pending' }
+          this.questions.prompt(taskId, true)
+        }
+        return { taskId, ...(value ?? { status }) }
+      })
+    } finally {
+      // Abort only observers, never the underlying DSH turns.
+      stop.abort()
+    }
   }
 
   async cancel(id: string, scope?: string) {

@@ -99,7 +99,8 @@ function ClientAccess({ connection, t, writable }) {
   const [message, setMessage] = React.useState('')
   const states = {
     missing: t('未配置', 'Not set'), ready: t('已配置', 'Configured'),
-    conflict: t('需检查', 'Check'), unknown: t('未知', 'Unknown')
+    disabled: t('已禁用', 'Disabled'), invalid: t('配置异常', 'Invalid'),
+    conflict: t('配置冲突', 'Conflict'), unknown: t('未知', 'Unknown')
   }
   async function run(action, client = '') {
     if (busy) return
@@ -124,34 +125,69 @@ function ClientAccess({ connection, t, writable }) {
         <path d="M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v3" />
       </svg>
       {t('客户端接入', 'Client integrations')}
-      <small>{items.length ? t('已配置 ', 'Configured ') + items.filter(item => item.mcp === 'ready' && item.skill === 'ready').length + ' / ' + items.length : 'MCP + Skill'}</small>
+      <small>{items.length ? t('已配置 ', 'Configured ') + items.filter(item => (item.mcp === 'ready' || item.mcp === 'disabled') && item.skill === 'ready').length + ' / ' + items.length : 'MCP + Skill'}</small>
     </summary>
     <div className="dam-intro">
       <small>{t('接入会写入用户级 MCP 配置，并安装 dsh-delegate 技能。', 'Connect registers a user-level MCP server and installs the dsh-delegate skill.')}</small>
       <button type="button" disabled={busy} onClick={() => run('status')}>{t('刷新', 'Refresh')}</button>
     </div>
     {items.map(({ id, mcp, skill, stale, error }) => {
-      const connected = mcp === 'ready' && skill === 'ready'
+      const off = mcp === 'disabled'
+      const connected = (mcp === 'ready' || off) && skill === 'ready'
       const conflict = mcp === 'conflict' || skill === 'conflict'
       const disabled = busy || !writable
+      const confirming = confirm === id && conflict
       return <div className="dam-row" key={id}>
         <span>{clientNames[id]}
-          <small className="dam-state" data-ready={connected}>MCP {states[mcp]} · Skill {states[skill]}{stale && t(' · 可更新', ' · Update available')}</small>
-          {conflict && <small>{error || t('配置已被修改或由其他工具管理，未覆盖。', 'Modified or externally managed. No changes made.')}</small>}
+          <small className="dam-state" data-ready={connected && !off} data-warning={off || conflict || mcp === 'invalid'}>
+            MCP {states[mcp]} · Skill {states[skill]}{connected && stale && t(' · 可更新', ' · Update available')}
+          </small>
+          {error && <small>{error}</small>}
+          {confirming && <small>{t('将备份并重置 dsh_agent 和 dsh-delegate，保留其他服务。', 'Back up and reset only dsh_agent and dsh-delegate?')}</small>}
         </span>
-        {!conflict && <div className="dam-actions">
-          {confirm === id ? <>
+        <div className="dam-actions">
+          {mcp === 'invalid' ? <button type="button" disabled={busy} onClick={() => run('status')}>{t('重新检查', 'Retry')}</button>
+          : confirming ? <>
             <button type="button" onClick={() => setConfirm('')}>{t('取消', 'Cancel')}</button>
-            <button type="button" disabled={disabled} onClick={() => run('uninstall', id)}>{t('确认移除两项', 'Remove both')}</button>
-          </> : connected ? <>
+            <button type="button" disabled={disabled} onClick={() => run('repair', id)}>{t('确认修复', 'Confirm repair')}</button>
+          </> : conflict ? <button type="button" disabled={disabled} onClick={() => setConfirm(id)}>{mcp === 'conflict' ? t('强制修复', 'Force repair') : t('修复', 'Repair')}</button>
+          : connected ? <>
             {stale && <button type="button" disabled={disabled} onClick={() => run('update', id)}>{t('更新', 'Update')}</button>}
-            <button type="button" disabled={disabled} onClick={() => setConfirm(id)}>{t('移除', 'Remove')}</button>
+            <button type="button" disabled={disabled} onClick={() => run(off ? 'enable' : 'disable', id)}>{off ? t('启用', 'Enable') : t('禁用', 'Disable')}</button>
+            <button type="button" disabled={disabled} onClick={() => run('uninstall', id)}>{t('解除接入', 'Disconnect')}</button>
           </> : <button type="button" disabled={disabled} onClick={() => run('setup', id)}>{t('接入', 'Connect')}</button>}
-        </div>}
+        </div>
       </div>
     })}
     {(busy || message) && <small role="status">{busy ? t('处理中…', 'Working…') : message}</small>}
   </details>
+}
+
+function StrategyPicker({ value, update, locked, t }) {
+  const { SegmentedControl } = require('@deepseek-ai/dsh-client-ui-primitives/client')
+  const id = React.useId()
+  const label = t('委派策略', 'Delegation strategy')
+  const options = [
+    { value: 'proactive', label: t('积极', 'Proactive'), title: t('优先将可独立完成的工作交给 DSH，减少主模型用量。', 'Prefer DSH for independent work to reduce primary model usage.') },
+    { value: 'balanced', label: t('均衡', 'Balanced'), title: t('综合任务难度、工作量和交接成本决定是否委派。', 'Weigh complexity, workload and handoff costs before delegating.') },
+    { value: 'manual', label: t('手动', 'Manual'), title: t('仅在你明确要求时委派给 DSH。', 'Delegate to DSH only when you explicitly request it.') }
+  ]
+  const selected = options.find(option => option.value === value) ?? options[1]
+  const change = delegationStrategy => update({ delegationStrategy })
+  const tabId = id + '-' + selected.value
+  return <div className="dam-row dam-strategy">
+    <div>{label}
+      <small {...(SegmentedControl ? { role: 'tabpanel', id: tabId + '-panel', 'aria-labelledby': tabId } : {})}>
+        {selected.title}
+      </small>
+      <small>{t('保存后在新对话中生效。', 'Applies to new conversations after saving.')}</small>
+    </div>
+    {SegmentedControl
+      ? <SegmentedControl id={id} label={label} options={options} value={selected.value} disabled={locked} onChange={change} />
+      : <select aria-label={label} value={selected.value} disabled={locked} onChange={e => change(e.target.value)}>
+          {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>}
+  </div>
 }
 
 function Editor({ form, snapshot, t, remote, connection }) {
@@ -161,7 +197,7 @@ function Editor({ form, snapshot, t, remote, connection }) {
   const [expanded, setExpanded] = React.useState(false)
   const [draft, setDraft] = React.useState(null)
   const [status, setStatus] = React.useState('')
-  const current = snapshot.value
+  const current = { delegationStrategy: 'balanced', ...snapshot.value }
   const values = draft ?? {
     defaultModel: '', defaultProvider: '', defaultReasoningEffort: '', allowOverride: true, ...current, revision: snapshot.revision
   }
@@ -180,7 +216,7 @@ function Editor({ form, snapshot, t, remote, connection }) {
     e.preventDefault()
     if (!draft || locked || conflict) return
     const { defaultProvider, defaultModel, defaultReasoningEffort, allowOverride } = values
-    const next = { port: Number(values.port), limit: Number(values.limit), defaultProvider, defaultModel, defaultReasoningEffort, allowOverride }
+    const next = { delegationStrategy: values.delegationStrategy, port: Number(values.port), limit: Number(values.limit), defaultProvider, defaultModel, defaultReasoningEffort, allowOverride }
     const ops = Object.entries(next).filter(([key, value]) =>
       JSON.stringify(value) !== JSON.stringify(current[key])
     ).map(([key, value]) => ({ op: 'set', path: [key], value }))
@@ -200,6 +236,7 @@ function Editor({ form, snapshot, t, remote, connection }) {
       <h3>{t('委派设置', 'Delegation settings')}</h3>
       <fieldset disabled={locked}>
         <div className="dam-group">
+          <StrategyPicker value={values.delegationStrategy} update={update} locked={locked} t={t} />
           <ModelPicker {...{ remote, values, update, t }} />
           <div className="dam-row">
             <span id={overrideLabel}>{t('允许主 Agent 指定模型', 'Allow model overrides')}
@@ -249,7 +286,13 @@ const damStatuses = {
   'plan-review': ['等待你审阅方案', 'Review plan'],
   unread: ['未读', 'Unread'],
   accepted: ['已接收', 'Received'],
-  completed: ['已完成', 'Completed'],
+  completed: ['本轮已结束', 'Turn ended'],
+  done: ['已完成', 'Done'],
+  partial: ['部分完成', 'Partially done'],
+  blocked: ['受阻', 'Blocked'],
+  aborted: ['已中止', 'Aborted'],
+  failed: ['执行失败', 'Failed'],
+  unknown: ['状态未知', 'Unknown status'],
   unconfirmed: ['待确认', 'Unconfirmed'],
   timeout: ['等待超时', 'Timed out'],
   'input-required': ['等待你回复', 'Needs your input'],
@@ -266,7 +309,7 @@ const damStatuses = {
 
 function damStatus(status, t) {
   const pair = damStatuses[status]
-  return pair ? t(pair[0], pair[1]) : String(status)
+  return Array.isArray(pair) ? t(pair[0], pair[1]) : t('状态未知', 'Unknown status')
 }
 
 function damTime(value, zh) {
@@ -300,9 +343,14 @@ function DamIcon({ path, size = 15 }) {
   </svg>
 }
 
-function BoardStatus({ status, t, className = 'dam-status' }) {
+function resultStatus(row) {
+  return row.status === 'completed' && row.reportedOutcome ? row.reportedOutcome : row.status
+}
+
+function BoardStatus({ row, t, className = 'dam-status' }) {
+  const status = resultStatus(row)
   return <span className={className} data-status={status}
-    title={status === 'accepted' ? t('DSH 已接收这次委派提示。', 'DSH received this delegation prompt.') : String(status)}>
+    title={status !== row.status ? t('DSH 自报结果，尚需独立验收', 'Reported by DSH, subject to review') : damStatus(status, t)}>
     {damStatus(status, t)}
   </span>
 }
@@ -350,13 +398,14 @@ function rankedRows(rows, statuses) {
     const status = kind === 'approval' || kind === 'plan-review' ? kind
       : row.awaitingAgent && (!kind || kind === 'question') ? 'agent-question'
       : kind ? 'input-required' : live?.running ? 'running'
-      : live?.completionFailed ? 'error' : live?.completionUnread ? 'unread' : row.status
+      : live?.completionFailed ? 'error' : row.status
     const group = ['approval', 'plan-review', 'input-required'].includes(status) ? 'mine'
       : ['accepted', 'running', 'agent-question', 'cancel-requested'].includes(status) ? 'running'
-      : ['completed', 'unread', 'closed'].includes(status) ? 'completed' : 'error'
+      : ['completed', 'aborted', 'canceled', 'cancelled', 'interrupted'].includes(status) ? 'completed'
+      : ['error', 'failed', 'missing', 'max-tokens'].includes(status) ? 'error' : 'uncertain'
     const priority = group === 'mine' ? 0 : ['running', 'agent-question'].includes(status) ? 1
       : live?.completionUnread ? 2 : 3
-    return { ...row, status, group, priority }
+    return { ...row, status, group, priority, unread: Boolean(live?.completionUnread) }
   }).sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || a.priority - b.priority)
 }
 
@@ -376,15 +425,13 @@ function sidebarPlacement(rows, workspace, sessions) {
     for (const id of item.sessionIds) native.add(id)
   }
   const hidden = []
-  const delegated = rows.filter(row => {
-    if (native.has(row.sessionId)) return false
-    const summary = sessions.byId[row.sessionId]
-    if (summary && !summary.blank && row.status !== 'missing') hidden.push(row.sessionId)
-    return true
+  const delegated = rows.map(row => {
+    const id = row.sessionId
+    const summary = sessions.byId[id]
+    if (!native.has(id) && summary && !summary.blank && row.status !== 'missing') hidden.push(id)
+    return { ...row, title: summary?.title || row.title, pinned: pinned.has(id), archived: archived.has(id) }
   })
-  return { rows: delegated.map(row => ({
-    ...row, pinned: pinned.has(row.sessionId), archived: archived.has(row.sessionId)
-  })), hidden }
+  return { rows: delegated, hidden }
 }
 
 function filterDelegations(rows, filter, archive) {
@@ -445,7 +492,8 @@ function ArchiveShortcut({ menus, target, archived, t }) {
 function SidebarSession({ row, summary, current, now, zh, t, relativeTime, tools, onOpen }) {
   const opener = React.useId()
   const menu = tools.useContextMenu?.()
-  const label = damStatus(row.status, t)
+  const { HoverCard } = require('@deepseek-ai/dsh-client-ui-primitives/client')
+  const label = damStatus(resultStatus(row), t) + (row.unread ? t(' · 未读', ' · Unread') : '')
   const updated = summary?.updatedAt
   const at = typeof updated === 'number' ? updated : Date.parse(updated || row.createdAt)
   // Wait for the workspace snapshot to confirm the session is not archived.
@@ -454,17 +502,17 @@ function SidebarSession({ row, summary, current, now, zh, t, relativeTime, tools
     kind: 'session', value: { sessionId: row.sessionId, displayTitle: summary.title || row.title }
   }
   const hint = row.archived ? t('已归档，取消归档后可查看', 'Unarchive to view this conversation') : label
-  return <div className="dam-side-entry" title={row.title + ' · ' + hint}
+  const anchor = <div className="dam-side-entry" title={HoverCard ? undefined : row.title + ' · ' + hint}
     {...menu?.getTriggerProps(target, undefined, opener)}>
     <button type="button" className="dam-side-row" data-archived={row.archived}
       aria-description={row.archived ? hint : undefined}
       aria-current={(canOpen && current) || undefined} disabled={!canOpen} onClick={canOpen ? onOpen : undefined}>
-      <span className="dam-side-slot"><i data-status={row.status} role="img" aria-label={label} /></span>
+      <span className="dam-side-slot"><i data-status={resultStatus(row)} data-unread={row.unread} role="img" aria-label={label} /></span>
       <span>{row.title}</span>
       {row.pinned && <DamIcon size={12} path="M15 3l6 6-3 1-4 4-1 4-7-7 4-1 4-4ZM9 15l-6 6" />}
       {row.group === 'mine' || row.status === 'agent-question'
         ? <small data-action={row.group}>{row.group === 'mine' ? t('待我处理', 'Your input') : t('等主 Agent', 'Agent')}</small>
-        : Number.isFinite(at) && <time title={damTime(at, zh)}>{sidebarTime(at, now, zh, relativeTime)}</time>}
+        : Number.isFinite(at) && <time title={HoverCard ? undefined : damTime(at, zh)}>{sidebarTime(at, now, zh, relativeTime)}</time>}
     </button>
     {target && tools.renderFactorySlot && <span className="dam-side-actions">
       {tools.renderFactorySlot('contextMenu.button', {
@@ -474,10 +522,109 @@ function SidebarSession({ row, summary, current, now, zh, t, relativeTime, tools
         <ArchiveShortcut menus={tools.menus} target={target} archived={row.archived} t={t} />}
     </span>}
   </div>
+  if (!HoverCard) return anchor
+  const elapsed = Number.isFinite(at) ? sidebarTime(at, now, zh, relativeTime) : ''
+  const showStatus = row.archived || !['completed', 'closed', 'done'].includes(resultStatus(row))
+  return <HoverCard anchor={anchor} openDelayMs={800} grouped copyText={row.title}
+    copyLabel={t('复制', 'Copy')} copiedLabel={t('已复制', 'Copied')}
+    content={<div className="dam-hover">
+      <div>{row.title}</div>
+      <div>{row.displayPath || row.cwd}</div>
+      {elapsed && <div>{elapsed === '刚刚' || elapsed === 'now' ? elapsed : elapsed + t('前', ' ago')}</div>}
+      {row.client && <div>{t('来源', 'Source')} · {row.client}</div>}
+      {showStatus && <div>{hint}</div>}
+    </div>} />
+}
+
+// board() already groups runs by session. Native totals include all turns, including manual input.
+function usageOverview(rows, byId) {
+  const projects = new Map()
+  const sources = new Map()
+  let runs = 0, tokens = 0, missing = 0
+  for (const row of rows) {
+    runs += row.runCount
+    const name = row.project
+    const project = projects.get(name) ?? { name, tokens: 0, sessions: 0, missing: 0 }
+    project.sessions++
+    projects.set(name, project)
+    const client = row.client || ''
+    sources.set(client, (sources.get(client) ?? 0) + 1)
+    const usage = byId[row.sessionId]?.projectionValues?.tokenUsage
+    const values = usage && [usage.uncachedInputTokens, usage.cacheReadTokens, usage.cacheWriteTokens, usage.outputTokens]
+    if (!values || !values.every(n => Number.isSafeInteger(n) && n >= 0)) {
+      missing++
+      project.missing++
+      continue
+    }
+    const total = values.reduce((sum, n) => sum + n, 0)
+    tokens += total
+    project.tokens += total
+  }
+  return {
+    sessions: rows.length, runs, tokens, missing,
+    projects: [...projects.values()].sort((a, b) => b.tokens - a.tokens || a.missing - b.missing),
+    sources: Array.from(sources, ([name, sessions]) => ({ name, sessions })).sort((a, b) => b.sessions - a.sessions)
+  }
+}
+
+function UsageDialog({ state, sessions, t, close, refresh }) {
+  const ref = React.useRef(null)
+  React.useEffect(() => {
+    const dialog = ref.current
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  return <dialog ref={ref} className="dam-usage" aria-label={t('委派用量', 'Delegation usage')}
+    onCancel={close} onClick={event => { if (event.target === ref.current) close() }}>
+    <div className="dam-usage-body">
+      <header><h2>{t('委派用量', 'Delegation usage')}</h2>
+        <button type="button" aria-label={t('关闭', 'Close')} onClick={close}>
+          <DamIcon size={18} path="M6 6l12 12M18 6L6 18" />
+        </button>
+      </header>
+      {state.error ? <button type="button" onClick={refresh}>{t('读取失败，点击重试', 'Load failed. Retry')}</button>
+        : state.phase !== 'ready' || sessions.phase !== 'ready' ? <p>{t('正在读取…', 'Loading…')}</p>
+        : !state.rows.length ? <p>{t('暂无委派', 'No delegations yet')}</p>
+        : <UsageSummary rows={state.rows} byId={sessions.byId} t={t} />}
+    </div>
+  </dialog>
+}
+
+function UsageSummary({ rows, byId, t }) {
+  const data = React.useMemo(() => usageOverview(rows, byId), [rows, byId])
+  const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 })
+  const tokenCount = item => item.missing === item.sessions ? '—' :
+    <span title={item.tokens.toLocaleString()}>{compact.format(item.tokens)}{item.missing > 0 && '*'}</span>
+  const bar = (n, total) => <div className="dam-meter" aria-hidden="true">
+    <i style={{ width: total ? (100 * n / total) + '%' : '0%' }} />
+  </div>
+  return <>
+    <dl>
+      <div><dt>{t('累计 Token', 'Total tokens')}</dt><dd>{tokenCount(data)}</dd></div>
+      <div><dt>{t('委派会话', 'Sessions')}</dt><dd>{data.sessions}</dd></div>
+      <div><dt>{t('委派轮次', 'Runs')}</dt><dd>{data.runs}</dd></div>
+    </dl>
+    <p>{t('含归档会话。Token 包含会话中的人工对话。', 'Includes archived sessions and tokens from manual messages.')}</p>
+    {data.missing > 0 && <p role="status">{t(
+      '* ' + data.missing + ' 个会话缺少用量，Token 仅统计已知部分。',
+      '* Usage unavailable for ' + data.missing + ' sessions. Only known tokens are included.')}</p>}
+    <h3>{t('项目用量', 'Usage by project')}<small>Token</small></h3>
+    {data.projects.map(item => <div className="dam-usage-row" key={item.name}>
+      <div><b title={item.name}>{item.name.split(/[\\/]/).filter(Boolean).pop() || item.name}</b>
+        <small>{item.sessions} {t('个会话', 'sessions')}</small></div>
+      <strong>{tokenCount(item)}</strong>
+      {item.sessions > item.missing && bar(item.tokens, data.tokens)}
+    </div>)}
+    <h3>{t('最近委派来源', 'Latest source per session')}<small>{t('会话数', 'Sessions')}</small></h3>
+    {data.sources.map(item => <div className="dam-usage-row" key={item.name}>
+      <b>{item.name || t('未知', 'Unknown')}</b><strong>{item.sessions}</strong>
+      {bar(item.sessions, data.sessions)}
+    </div>)}
+  </>
 }
 
 function DelegationToolbar({ t, expanded, setExpanded, search, setSearch, filter, setFilter,
-  archive, setArchive, showNative, setShowNative, busy, refresh }) {
+  archive, setArchive, showNative, setShowNative, busy, refresh, openUsage }) {
   const { Menu, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular, IconCloseFillRegular } =
     require('@deepseek-ai/dsh-client-ui-primitives/client')
   const [options, setOptions] = React.useState(false)
@@ -520,7 +667,8 @@ function DelegationToolbar({ t, expanded, setExpanded, search, setSearch, filter
     { id: 'all', label: t('全部委派', 'All delegations'), icon: <DamIcon path="M3 5h18M3 12h18M3 19h18" /> },
     { id: 'running', label: t('执行中', 'Running'), icon: <DamIcon path="M12 3a9 9 0 1 0 9 9M12 7v5l3 2" /> },
     { id: 'mine', label: t('待我处理', 'Needs my input'), icon: <DamIcon path="M4 4h16v13H9l-5 4zM12 8v3m0 3h.01" /> },
-    { id: 'completed', label: t('已完成', 'Completed'), icon: <DamIcon path="M4 12l5 5L20 6" /> },
+    { id: 'completed', label: t('已结束', 'Ended'), icon: <DamIcon path="M4 12l5 5L20 6" /> },
+    { id: 'uncertain', label: t('待确认', 'Unconfirmed'), icon: <DamIcon path="M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9M9 9a3 3 0 1 1 3 3v1m0 3h.01" /> },
     { id: 'error', label: t('异常', 'Issues'), icon: <DamIcon path="M12 3L2 20h20zM12 9v4m0 3h.01" /> },
     { type: 'separator', id: 'line' },
     { type: 'label', id: 'archive', text: t('筛选会话', 'Filter sessions') },
@@ -545,6 +693,10 @@ function DelegationToolbar({ t, expanded, setExpanded, search, setSearch, filter
       setExpanded(true)
       setSearch('')
     }}><IconSearchOutlineRegular size={14} /></button>
+    <button type="button" aria-label={t('委派用量', 'Delegation usage')} title={t('委派用量', 'Delegation usage')}
+      aria-haspopup="dialog" onClick={openUsage}>
+      <DamIcon size={16} path="M4 20h16M6 16v-5m6 5V4m6 12V8" />
+    </button>
     <Menu open={options} onClose={() => setOptions(false)} items={items}
       selectedIds={showNative ? [filter, archive, 'native'] : [filter, archive]}
       onSelect={key => {
@@ -557,7 +709,7 @@ function DelegationToolbar({ t, expanded, setExpanded, search, setSearch, filter
         setOptions(false)
       }} align="end" dense portal listClassName="dam-side-filter-menu"
       anchor={<button type="button" aria-label={t('委派视图选项', 'Delegation view options')}
-        aria-haspopup="menu" aria-expanded={options} data-active={filter !== 'all' || archive !== 'archive-all' || showNative}
+        aria-haspopup="menu" aria-expanded={options} data-active={filter !== 'all' || archive !== 'archive-hide' || showNative}
         onClick={() => setOptions(!options)}><IconSlidersTwoOutlineRegular size={16} /></button>} />
     <button type="button" disabled={busy} onClick={refresh} aria-label={t('刷新委派', 'Refresh delegations')}>
       <DamIcon path="M20 11a8 8 0 1 0-2 6M20 4v7h-7" />
@@ -565,8 +717,27 @@ function DelegationToolbar({ t, expanded, setExpanded, search, setSearch, filter
   </div>
 }
 
+const viewKey = 'dsh-agent-mcp.sidebar.v1'
+
+function readView() {
+  let saved
+  try { saved = JSON.parse(window.localStorage.getItem(viewKey)) } catch {}
+  return {
+    expanded: saved?.expanded !== false, all: saved?.all === true, showNative: saved?.showNative === true,
+    filter: ['running', 'mine', 'completed', 'uncertain', 'error'].includes(saved?.filter) ? saved.filter : 'all',
+    archive: ['archive-all', 'archive-only'].includes(saved?.archive) ? saved.archive : 'archive-hide',
+    closed: new Set(Array.isArray(saved?.closed) ? saved.closed.filter(key => typeof key === 'string') : [])
+  }
+}
+
+function saveView({ expanded, all, showNative, filter, archive, closed }) {
+  try {
+    window.localStorage.setItem(viewKey, JSON.stringify({ expanded, all, showNative, filter, archive, closed: [...closed] }))
+  } catch { /* View preferences are optional. */ }
+}
+
 function SidebarList({ ctx, tools }) {
-  const { IconFolderOpenRegular, IconFolderCloseRegular, relativeTime } =
+  const { IconFolderOpenRegular, IconFolderCloseRegular, relativeTime, HoverCardGroup = React.Fragment } =
     require('@deepseek-ai/dsh-client-ui-primitives/client')
   const zh = useSnapshot(ctx.locale).active.startsWith('zh')
   const t = (cn, en) => zh ? cn : en
@@ -575,17 +746,22 @@ function SidebarList({ ctx, tools }) {
   const selectedId = panel?.activePanelId == null ? selection?.sessionId : null
   const statuses = useSnapshot(ctx.uiSession?.sessionStatus ?? noStatus)
   const [state, refresh] = useBoard(ctx.connection)
-  const [expanded, setExpanded] = React.useState(true)
-  const [all, setAll] = React.useState(false)
-  const [closed, setClosed] = React.useState(new Set())
+  const [usageOpen, setUsageOpen] = React.useState(false)
+  const [view] = React.useState(readView)
+  const [expanded, setExpanded] = React.useState(view.expanded)
+  const [all, setAll] = React.useState(view.all)
+  const [closed, setClosed] = React.useState(view.closed)
   const [search, setSearch] = React.useState(null)
   const [searchClosed, setSearchClosed] = React.useState(new Set())
   const searching = Boolean(search?.trim())
   React.useEffect(() => setSearchClosed(new Set()), [search])
   const [failed, setFailed] = React.useState(false)
-  const [showNative, setShowNative] = React.useState(false)
-  const [filter, setFilter] = React.useState('all')
-  const [archive, setArchive] = React.useState('archive-all')
+  const [showNative, setShowNative] = React.useState(view.showNative)
+  const [filter, setFilter] = React.useState(view.filter)
+  const [archive, setArchive] = React.useState(view.archive)
+  React.useEffect(() => {
+    saveView({ expanded, all, showNative, filter, archive, closed })
+  }, [expanded, all, showNative, filter, archive, closed])
   const workspace = useSnapshot(ctx.workspaces.list)
   const sessions = useSnapshot(ctx.sessions.list)
   const placement = React.useMemo(() => sidebarPlacement(state.rows, workspace, sessions),
@@ -604,7 +780,7 @@ function SidebarList({ ctx, tools }) {
   const now = Date.now()
   const pending = placement.rows.some(row => row.awaitingAgent || statuses?.get(row.sessionId)?.pendingInteraction)
   React.useEffect(() => {
-    if (!expanded || state.busy || state.phase === 'loading') return
+    if ((!expanded && !usageOpen) || state.busy || state.phase === 'loading') return
     const update = () => { if (!document.hidden) refresh() }
     const timer = setInterval(update, state.error ? 60000 : pending ? 3000 : 15000)
     document.addEventListener('visibilitychange', update)
@@ -612,7 +788,7 @@ function SidebarList({ ctx, tools }) {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', update)
     }
-  }, [expanded, state.busy, state.phase, state.error, refresh, pending])
+  }, [expanded, usageOpen, state.busy, state.phase, state.error, refresh, pending])
   function toggle(project) {
     const change = searching ? setSearchClosed : setClosed
     change(previous => {
@@ -628,8 +804,11 @@ function SidebarList({ ctx, tools }) {
     <DelegationToolbar t={t} expanded={expanded} setExpanded={setExpanded} search={search} setSearch={setSearch}
       filter={filter} setFilter={setFilter} archive={archive} setArchive={setArchive}
       showNative={showNative} setShowNative={setShowNative}
-      busy={state.busy} refresh={refresh} />
-    {expanded && <>
+      busy={state.busy} refresh={refresh} openUsage={() => { setUsageOpen(true); refresh() }} />
+    {usageOpen && require('react-dom').createPortal(
+      <UsageDialog state={state} sessions={sessions} refresh={refresh} t={t} close={() => setUsageOpen(false)} />,
+      document.body)}
+    {expanded && <HoverCardGroup>
       {(failed || state.error) && <button type="button" onClick={() => { setFailed(false); refresh() }}>
         {t('无法打开或读取委派，点击刷新', 'Could not load. Refresh')}
       </button>}
@@ -669,7 +848,7 @@ function SidebarList({ ctx, tools }) {
       {!search && filter === 'all' && (all || rows.length < filtered.length) &&
         <button type="button" className="dam-side-more" onClick={() => setAll(!all)}>
           {all ? t('收起', 'Show fewer') : t('展开全部', 'Show all')}</button>}
-    </>}
+    </HoverCardGroup>}
   </section>
 }
 
@@ -718,26 +897,39 @@ function DelegationSection({ sessionId, connection, locale }) {
   const [state, refresh] = useBoard(connection, sessionId)
   const row = state.rows[0]
   if (!row || row.sessionId !== sessionId) return null
+  return <DelegationDetails row={row} zh={zh} t={t} state={state} refresh={refresh} />
+}
+
+function DelegationDetails({ row, zh, t, state, refresh }) {
+  const multiple = row.runCount > 1
+  const refreshLabel = state.error ? t('刷新失败，重试', 'Refresh failed, retry') : t('刷新记录', 'Refresh runs')
   return <div className="dsh-agent-mcp dam-session">
     <style>{css}</style>
     <div className="dam-session-head">
+      <span>{t('委派任务', 'Delegated task')}</span>
+      <button className="dam-refresh" type="button" disabled={state.busy} onClick={refresh}
+        title={refreshLabel} aria-label={refreshLabel}>
+        <DamIcon size={14} path="M20 11a8 8 0 1 0-2 6M20 4v7h-7" />
+      </button>
+    </div>
+    <div className="dam-session-head">
       <strong className="dam-session-title">{row.title}</strong>
-      <BoardStatus status={row.status} t={t} />
+      {!multiple && <BoardStatus row={row} t={t} />}
     </div>
     <dl className="dam-session-meta">
-      <div><dt>{t('模型', 'Model')}</dt><dd title={row.model?.provider}>{row.model?.model || '—'}</dd></div>
-      <div><dt>{t('轮次', 'Rounds')}</dt><dd>{row.runCount}</dd></div>
+      {!multiple && row.client && <div><dt>{t('来源', 'Source')}</dt><dd>{row.client}</dd></div>}
+      <div><dt>{multiple ? t('最近模型', 'Latest model') : t('模型', 'Model')}</dt><dd title={row.model?.provider}>{row.model?.model || '—'}</dd></div>
+      {multiple && <div><dt>{t('轮次', 'Rounds')}</dt><dd>{row.runCount}</dd></div>}
     </dl>
-    <div className="dam-runs">
+    {multiple && <div className="dam-runs">
       {row.runs?.map((run, i) => <div key={run.taskId}>
         <span>{zh ? `第 ${i + 1} 轮` : `Run ${i + 1}`}</span>
+        {run.client && <span>{run.client}</span>}
         <time dateTime={run.createdAt}>{damTime(run.createdAt, zh)}</time>
-        <BoardStatus status={run.status} t={t} />
+        <BoardStatus row={run} t={t} />
       </div>)}
-    </div>
-    <button className="dam-refresh" type="button" disabled={state.busy} onClick={refresh}>
-      {state.error ? t('刷新失败，重试', 'Refresh failed, retry') : t('刷新记录', 'Refresh runs')}
-    </button>
+    </div>}
+    {state.error && <small role="alert">{refreshLabel}</small>}
   </div>
 }
 

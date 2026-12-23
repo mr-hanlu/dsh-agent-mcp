@@ -12,6 +12,21 @@ const selectionSchema = z.strictObject({
   reasoningEffort: z.string().min(1).optional()
 })
 
+export const clientSource = z.enum(['Codex', 'Claude Code', 'Cursor', 'OpenCode', 'Antigravity'])
+export type ClientSource = z.infer<typeof clientSource>
+
+// Display hint only. Never use a self-reported client name for authorization.
+export function identifyClient(name: unknown): ClientSource | undefined {
+  if (typeof name !== 'string') return
+  switch (name.trim().toLowerCase()) {
+    case 'codex': case 'codex-mcp-client': case 'codex_cli_rs': return 'Codex'
+    case 'claude-code': case 'claude code': return 'Claude Code'
+    case 'cursor': case 'cursor-vscode': return 'Cursor'
+    case 'opencode': return 'OpenCode'
+    case 'antigravity': return 'Antigravity'
+  }
+}
+
 const taskSchema = z.strictObject({
   version: z.literal(1),
   taskId: z.string().uuid(),
@@ -23,6 +38,9 @@ const taskSchema = z.strictObject({
   createdAt: z.string().refine(value => Number.isFinite(Date.parse(value))),
   status: z.string().min(1),
   closed: z.boolean(),
+  report: z.literal(true).optional(),
+  client: clientSource.optional(),
+  reportedOutcome: z.enum(['done', 'partial', 'blocked']).optional(),
   offset: z.number().int().nonnegative()
 })
 

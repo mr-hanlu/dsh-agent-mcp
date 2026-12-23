@@ -15,6 +15,7 @@ test('plugin detail and Settings use the installed package identity and one DSH 
   const load = ({ id, factory }) => {
     assert.equal(id, pkg.name)
     plugin = factory(name => {
+      if (name === '@deepseek-ai/dsh-client-ui-primitives/client') return {}
       assert.equal(name, 'react')
       return React
     })
@@ -69,6 +70,9 @@ test('plugin detail and Settings use the installed package identity and one DSH 
     assert.match(html, /思考等级/)
     assert.match(html, /<select[^>]*disabled[^>]*>[^<]*<option[^>]*>模型默认/)
     for (const [, id] of labels) assert.ok(html.includes('<span id="' + id + '">'))
+    assert.match(html, /委派策略/)
+    assert.match(html, /value="balanced" selected="">均衡/)
+    assert.match(html, /保存后在新对话中生效/)
     assert.match(html, /最大并行任务数/)
     assert.match(html, /客户端接入.*MCP \+ Skill/s)
     assert.match(render(key), /跟随 DSH 默认模型/)
@@ -147,7 +151,11 @@ test('sidebar prioritizes live work, keeps selection and preserves the full proj
   ])
   const recent = sidebarRows(rankedRows(rows, statuses), '9', false)
   assert.deepEqual(recent.map(r => r.sessionId), ['8', '7', '6', '0', '1', '2', '9'])
-  assert.deepEqual(recent.slice(0, 4).map(r => r.status), ['input-required', 'running', 'unread', 'accepted'])
+  assert.deepEqual(recent.slice(0, 4).map(r => r.status), ['input-required', 'running', 'accepted', 'accepted'])
+  assert.equal(recent[2].unread, true)
+  const groups = ['unconfirmed', 'closed', 'timeout', 'ambiguous', 'unknown', 'aborted', 'failed', 'completed']
+    .map(status => rankedRows([{ sessionId: '6', status, closed: true }], statuses)[0].group)
+  assert.deepEqual(groups, ['uncertain', 'uncertain', 'uncertain', 'uncertain', 'uncertain', 'completed', 'error', 'completed'])
   const states = rankedRows([
     { sessionId: 'a', awaitingAgent: true },
     { sessionId: 'b', awaitingAgent: true },
@@ -168,7 +176,7 @@ test('sidebar prioritizes live work, keeps selection and preserves the full proj
   assert.equal(damBoardGroups(rows, 'TASK 9').get('/one/app')[0].sessionId, '9')
 })
 
-test('only indexed ungrouped sessions transfer to the delegation list, without changing DSH records', () => {
+test('all delegations remain searchable, only ungrouped duplicates are hidden', () => {
   let placement
   const code = read(pkg.exports['./client']).replace('return { inject:', 'return sidebarPlacement; return { inject:')
   const load = ({ factory }) => { placement = factory(() => React) }
@@ -180,12 +188,14 @@ test('only indexed ungrouped sessions transfer to the delegation list, without c
   const rows = ['moved', 'pinned', 'archived', 'chat', 'missing'].map(sessionId => ({
     sessionId, title: 'same title', cwd: '/same', status: sessionId === 'missing' ? 'missing' : 'completed'
   }))
+  sessions.byId.moved.title = 'Renamed'
   const before = JSON.stringify({ rows, workspace, sessions })
   const result = placement(rows, workspace, sessions)
   assert.deepEqual([...result.hidden], ['pinned', 'archived', 'chat'])
-  assert.deepEqual(result.rows.map(r => r.sessionId), ['pinned', 'archived', 'chat', 'missing'])
-  assert.equal(result.rows[0].pinned, true)
-  assert.equal(result.rows[1].archived, true)
+  assert.deepEqual(result.rows.map(r => r.sessionId), ['moved', 'pinned', 'archived', 'chat', 'missing'])
+  assert.equal(result.rows[0].title, 'Renamed')
+  assert.equal(result.rows[1].pinned, true)
+  assert.equal(result.rows[2].archived, true)
   assert.equal(JSON.stringify({ rows, workspace, sessions }), before)
   assert.equal(placement(rows, { ...workspace, state: 'loading' }, sessions).hidden.length, 0)
   assert.equal(placement(rows, workspace, { phase: 'loading' }).hidden.length, 0)
@@ -216,7 +226,7 @@ test('delegation toolbar uses the native one-level menu and inline search', () =
   assert.equal(menu().portal, true)
   assert.deepEqual([...menu().selectedIds], ['mine', 'archive-all', 'native'])
   assert.deepEqual([...menu().items].filter(i => !i.type).map(i => i.id),
-    ['all', 'running', 'mine', 'completed', 'error', 'archive-hide', 'archive-all', 'archive-only', 'native'])
+    ['all', 'running', 'mine', 'completed', 'uncertain', 'error', 'archive-hide', 'archive-all', 'archive-only', 'native'])
   menu().onSelect('archive-only')
   assert.deepEqual([...menu().selectedIds], ['mine', 'archive-only', 'native'])
   assert.equal(changes.filter, undefined)
@@ -326,4 +336,199 @@ test('archive shortcut invokes the native action only for the intended direction
   assert.equal(notices, 2)
   assert.equal(disposed, 4)
   assert.equal(stopped, 4)
+})
+
+test('client access counts disabled installations, confirms only repairs and routes the right actions', async () => {
+  const items = [
+    { id: 'codex', mcp: 'disabled', skill: 'ready' },
+    { id: 'claude', mcp: 'ready', skill: 'ready' },
+    { id: 'cursor', mcp: 'conflict', skill: 'ready', error: '启动配置已变化' },
+    { id: 'antigravity', mcp: 'invalid', skill: 'unknown', error: '无法解析' },
+    { id: 'opencode', mcp: 'missing', skill: 'missing' }
+  ]
+  let access, index
+  const hooks = [items]
+  const calls = []
+  const connection = { isLoopback: true, rpc: { async call(_, __, { args }) {
+    calls.push(args.action + '/' + args.client)
+    return { ok: true, value: { clients: items } }
+  } } }
+  function load({ factory }) {
+    access = factory(() => ({ ...React, useState(initial) {
+      const i = index++
+      return [hooks[i] ?? initial, value => { hooks[i] = value }]
+    } }))
+  }
+  const code = read(pkg.exports['./client']).replace('return { inject:', 'return ClientAccess; return { inject:')
+  runInNewContext(code, { window: { __ModuleLoader__: { load } }, AbortSignal })
+  function render() {
+    index = 0
+    const tree = access({ connection, writable: true, t: zh => zh })
+    const buttons = {}
+    function visit(node) {
+      if (Array.isArray(node)) return node.forEach(visit)
+      if (!node?.props) return
+      if (node.type === 'button') buttons[node.props.children] = node.props.onClick
+      visit(node.props.children)
+    }
+    visit(tree)
+    assert.match(renderToStaticMarkup(tree), /已配置 2 \/ 5/)
+    return buttons
+  }
+  await render().启用()
+  await render().禁用()
+  render().强制修复()
+  assert.deepEqual(calls, ['enable/codex', 'disable/claude'])
+  await render().确认修复()
+  await render().重新检查()
+  assert.deepEqual(calls.slice(2), ['repair/cursor', 'status/'])
+})
+
+test('sidebar restores only view preferences and tolerates unavailable storage', () => {
+  let view
+  const code = read(pkg.exports['./client']).replace('return { inject:', 'return { readView, saveView }; return { inject:')
+  const load = ({ factory }) => { view = factory(() => React) }
+  const storage = new Map([['other', 'unchanged']])
+  const window = { __ModuleLoader__: { load }, localStorage: {
+    getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)
+  } }
+  runInNewContext(code, { window })
+  const initial = view.readView()
+  assert.equal(initial.archive, 'archive-hide')
+  view.saveView({ ...initial, expanded: false, all: true, closed: new Set(['/demo']), filter: 'uncertain',
+    archive: 'archive-only', showNative: true, search: 'private query' })
+  const restored = view.readView()
+  assert.deepEqual({ ...restored, closed: [...restored.closed] }, { expanded: false, all: true, closed: ['/demo'],
+    filter: 'uncertain', archive: 'archive-only', showNative: true })
+  assert.equal(storage.get('other'), 'unchanged')
+  assert.doesNotMatch([...storage.values()].join(''), /private query/)
+  window.localStorage.getItem = () => '{"filter":"obsolete","archive":"invalid","closed":123}'
+  assert.deepEqual(view.readView(), initial)
+  delete window.localStorage
+  view.saveView(initial)
+  assert.deepEqual(view.readView(), initial)
+})
+
+test('native hover uses the session title, short path and source without idle or duplicate tooltip', () => {
+  let Session
+  const code = read(pkg.exports['./client']).replace('return { inject:', 'return SidebarSession; return { inject:')
+  const load = ({ factory }) => { Session = factory(name => name === 'react' ? { ...React, useId: () => 'row' } : { HoverCard: 'card' }) }
+  runInNewContext(code, { window: { __ModuleLoader__: { load } } })
+  const card = Session({ row: { title: '原生标题', displayPath: '~/demo', client: 'Codex', status: 'completed' },
+    summary: { updatedAt: 1000 }, tools: {}, t: cn => cn, zh: true, relativeTime: () => ({ unit: 'minutes', n: 3 }) })
+  assert.equal(card.props.openDelayMs, 800)
+  assert.equal(card.props.anchor.props.title, undefined)
+  const content = renderToStaticMarkup(card.props.content)
+  assert.match(content, /原生标题.*~\/demo.*3分钟前.*Codex/)
+  assert.doesNotMatch(content, /空闲|已结束/)
+})
+
+test('delegation details distinguish reported outcomes and keep single rounds compact', () => {
+  let Details
+  const code = read(pkg.exports['./client']).replace('return { inject:', 'return DelegationDetails; return { inject:')
+  const load = ({ factory }) => { Details = factory(() => React) }
+  runInNewContext(code, { window: { __ModuleLoader__: { load } } })
+  const render = runs => renderToStaticMarkup(React.createElement(Details, {
+    row: { ...runs.at(-1), title: '原委派名', runs, runCount: runs.length }, state: {}, zh: true, t: cn => cn
+  })).split('</style>').at(-1)
+  const runs = ['blocked', 'partial', 'done', undefined].map((reportedOutcome, taskId) => ({
+    reportedOutcome, taskId, client: taskId ? 'Cursor' : 'Codex', status: 'completed', createdAt: '2026-12-19T00:00:00Z'
+  }))
+  const single = render([runs[0]])
+  assert.match(single, /委派任务.*原委派名.*受阻.*Codex/)
+  assert.doesNotMatch(single, /本轮已结束|第 1 轮|Token/)
+  assert.equal(single.match(/受阻/g).length, 1)
+  assert.match(render(runs), /第 1 轮.*Codex.*受阻.*Cursor.*部分完成.*已完成.*本轮已结束/)
+})
+
+test('usage overview aggregates delegated sessions without multiplying tokens by rounds', () => {
+  let overview
+  const code = read(pkg.exports['./client']).replace('return { inject:', 'return usageOverview; return { inject:')
+  const load = ({ factory }) => { overview = factory(() => React) }
+  runInNewContext(code, { window: { __ModuleLoader__: { load } } })
+  const usage = (uncachedInputTokens, cacheReadTokens, cacheWriteTokens, outputTokens) => ({
+    uncachedInputTokens, cacheReadTokens, cacheWriteTokens, outputTokens
+  })
+  const rows = [
+    { sessionId: 'a', runCount: 3, project: '/alpha', client: 'Codex' },
+    { sessionId: 'b', runCount: 1, project: '/alpha', client: 'Codex' },
+    { sessionId: 'c', runCount: 2, project: '/beta' },
+    { sessionId: 'missing', runCount: 1, project: '/beta', client: 'Cursor' }
+  ]
+  const byId = {
+    a: { projectionValues: { tokenUsage: usage(1, 2, 3, 4) } },
+    b: { projectionValues: { tokenUsage: usage(10, 0, 0, 5) } },
+    c: { projectionValues: { tokenUsage: usage(0, 0, 0, 0) } },
+    // This unrelated session must not be included unless it appears in board rows.
+    native: { projectionValues: { tokenUsage: usage(1000, 0, 0, 0) } }
+  }
+  const result = structuredClone(overview(rows, byId))
+  assert.deepEqual({ ...result, sources: [...result.sources].sort((a, b) => a.name.localeCompare(b.name)) }, {
+    sessions: 4, runs: 7, tokens: 25, missing: 1,
+    projects: [
+      { name: '/alpha', tokens: 25, sessions: 2, missing: 0 },
+      { name: '/beta', tokens: 0, sessions: 2, missing: 1 }
+    ],
+    sources: [
+      { name: '', sessions: 1 },
+      { name: 'Codex', sessions: 2 },
+      { name: 'Cursor', sessions: 1 }
+    ]
+  })
+})
+
+test('delegation usage distinguishes unavailable and partial totals from zero', () => {
+  let Summary
+  const code = read(pkg.exports['./client']).replace('return { inject:', 'return UsageSummary; return { inject:')
+  const load = ({ factory }) => { Summary = factory(() => React) }
+  runInNewContext(code, { window: { __ModuleLoader__: { load } } })
+  const rows = ['a', 'b'].map(sessionId => ({ sessionId, project: '/demo', runCount: 1 }))
+  const render = byId => renderToStaticMarkup(React.createElement(Summary, { rows, byId, t: cn => cn }))
+  const known = { projectionValues: { tokenUsage: {
+    uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0
+  } } }
+  assert.match(render({}), /<dd>—<\/dd>/)
+  assert.match(render({ a: known }), /1 个会话缺少用量/)
+  assert.match(render({ a: known }), />0\*<\/span>/)
+  assert.doesNotMatch(render({ a: known, b: known }), /缺少用量|—/)
+})
+
+
+test('native strategy picker saves only the chosen strategy and respects read-only settings', async () => {
+  let Editor, StrategyPicker, draft = null, saved
+  const SegmentedControl = () => null
+  const hooks = { ...React, useId: () => 'strategy', useState: initial =>
+    initial === null ? [draft, value => { draft = value }] : [initial, () => {}] }
+  const load = ({ factory }) => {
+    ;({ Editor, StrategyPicker } = factory(name => name === 'react' ? hooks : { SegmentedControl }))
+  }
+  const code = read(pkg.exports['./client']).replace('return { inject:', 'return { Editor, StrategyPicker }; return { inject:')
+  runInNewContext(code, { window: { __ModuleLoader__: { load } } })
+  const snapshot = { revision: 5, writable: true, value: {
+    port: 47821, limit: 4, defaultModel: '', defaultProvider: '', defaultReasoningEffort: '', allowOverride: true
+  } }
+  function render() {
+    const form = { mutate: async (ops, rev) => { saved = structuredClone({ ops, rev }); return true } }
+    const tree = Editor({ form, snapshot, t: cn => cn })
+    const submit = tree.props.children[1]
+    let control
+    function visit(node) {
+      if (node?.type === StrategyPicker) return visit(StrategyPicker(node.props))
+      if (node?.type === SegmentedControl) control = node.props
+      React.Children.forEach(node?.props?.children, visit)
+    }
+    visit(submit)
+    return { control, save: () => submit.props.onSubmit({ preventDefault() {} }) }
+  }
+  assert.equal(render().control.value, 'balanced')
+  assert.deepEqual(Array.from(render().control.options, item => item.value), ['proactive', 'balanced', 'manual'])
+  for (const value of ['manual', 'proactive', 'balanced']) {
+    render().control.onChange(value)
+    assert.equal(render().control.value, value)
+    await render().save()
+    assert.deepEqual(saved, { rev: 5, ops: [{ op: 'set', path: ['delegationStrategy'], value }] })
+    snapshot.value.delegationStrategy = value
+  }
+  snapshot.writable = false
+  assert.equal(render().control.disabled, true)
 })

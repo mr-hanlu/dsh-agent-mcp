@@ -1,7 +1,7 @@
 import { homedir } from 'node:os'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { applyEdits, modify, parseTree, getNodeValue, type Node, type ParseError } from 'jsonc-parser'
+import { createScanner, SyntaxKind, findNodeAtLocation, applyEdits, modify, parseTree, getNodeValue, type Node, type ParseError } from 'jsonc-parser'
 import { isDeepStrictEqual } from 'node:util'
 import { Diagnostic } from './connection.js'
 
@@ -65,7 +65,7 @@ function decode(text: string, comments: boolean) {
 }
 
 export function jsonConfig(id: ClientId, original: string | undefined) {
-  const text = original ?? '{}'
+  const text = original?.trim() ? original : '{}'
   const comments = id === 'opencode' || id === 'cursor'
   const data = decode(text, comments)
   // V2 reads V1 entries too. Only use the nested shape for existing V2 files.
@@ -81,11 +81,13 @@ export function jsonConfig(id: ClientId, original: string | undefined) {
     if (!parent || typeof parent !== 'object' || Array.isArray(parent)) throw new Diagnostic('MCP 配置格式异常')
   }
   return {
+    nested,
     existing: parent.dsh_agent,
+
     render(value: unknown) {
-      const edits = modify(text, [...path, 'dsh_agent'], value, {
-        formattingOptions: { insertSpaces: true, tabSize: 2, eol: text.includes('\r\n') ? '\r\n' : '\n' }
-      })
+      if (value === undefined && parent.dsh_agent === undefined) return original ?? ''
+      const location = [...path, 'dsh_agent']
+      const edits = value === undefined ? removeProperty(text, location) : modify(text, location, value, {})
       const result = applyEdits(text, edits)
       if (value === undefined) delete parent.dsh_agent
       else parent.dsh_agent = value
@@ -95,4 +97,24 @@ export function jsonConfig(id: ClientId, original: string | undefined) {
       return result
     }
   }
+}
+
+// jsonc-parser's default deletion also consumes nearby comments. Remove
+// only this property and one adjacent comma, leaving sibling text intact.
+function removeProperty(text: string, path: string[]) {
+  const property = findNodeAtLocation(parseTree(text)!, path)!.parent!
+  const siblings = property.parent!.children!
+  const index = siblings.indexOf(property)
+  const edits = [{ offset: property.offset, length: property.length, content: '' }]
+  const scanner = createScanner(text, true)
+  scanner.setPosition(property.offset + property.length)
+  if (scanner.scan() === SyntaxKind.CommaToken) {
+    edits.push({ offset: scanner.getTokenOffset(), length: 1, content: '' })
+  } else if (index > 0) {
+    const previous = siblings[index - 1]
+    scanner.setPosition(previous.offset + previous.length)
+    if (scanner.scan() !== SyntaxKind.CommaToken) throw new Diagnostic('无法单独移除 dsh_agent')
+    edits.push({ offset: scanner.getTokenOffset(), length: 1, content: '' })
+  }
+  return edits
 }

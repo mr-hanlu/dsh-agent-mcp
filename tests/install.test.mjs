@@ -2,9 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { symlinkSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir, homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parse } from 'smol-toml'
+import { clientStatus, manage } from '../build/install.js'
+import { jsonConfig } from '../build/targets.js'
 
 const original = '# keep this comment\n[mcp_servers.other]\ncommand = "other"\n'
 function sandbox(t) {
@@ -33,7 +35,7 @@ test('setup, idempotence, port update, backup and scoped uninstall', t => {
   assert.ok(!first.includes('never-write-this'))
   assert.equal(parse(first).mcp_servers.dsh_agent.command, process.execPath)
   assert.deepEqual(parse(first).mcp_servers.dsh_agent.args, [resolve('build/cli.js'), 'connect'])
-  for (const file of ['SKILL.md', 'references/examples.md', 'agents/openai.yaml']) {
+  for (const file of ['SKILL.md', 'references/examples.md', 'references/recovery.md', 'agents/openai.yaml']) {
     assert.deepEqual(readFileSync(join(skill, file)), readFileSync(join('skills/dsh-delegate', file)))
   }
   assert.match(run('setup codex'), /无需更改/)
@@ -65,6 +67,8 @@ test('unknown entries, same-name skills and user changes are preserved', t => {
   run('setup codex')
   const first = readFileSync(config, 'utf8')
   writeFileSync(config, first.replace('65', '72'))
+  assert.match(run('setup codex'), /无需更改/)
+  writeFileSync(config, first.replace('connect', 'different'))
   assert.match(run('update', false), /已改变/)
   writeFileSync(config, first)
   writeFileSync(join(skill, 'notes.txt'), 'user notes')
@@ -187,4 +191,115 @@ test('doctor accepts a linked plugin and registered Node, but detects broken or 
   mkdirSync(join(linked, 'build'), { recursive: true })
   writeFileSync(state.cli, 'throw Error()')
   assert.match(run('doctor codex', false), /代理入口已变化/)
+})
+
+function management(t) {
+  const { home, root, config, skill } = sandbox(t)
+  const env = process.env
+  const keys = ['HOME', 'USERPROFILE', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME']
+  const before = keys.map(key => env[key])
+  function set(values) {
+    keys.forEach((key, i) => {
+      if (values[i] === undefined) delete env[key]
+      else env[key] = values[i]
+    })
+  }
+  t.after(() => set(before))
+  set([home, home, root])
+  assert.equal(homedir(), home)
+  function act(action, id = 'codex', port) {
+    if (action !== 'status') manage(action, id, port)
+    return clientStatus().find(row => row.id === id)
+  }
+  return { home, root, config, skill, act }
+}
+
+test('Codex preserves client options, nested approvals and other tables without installation comments', t => {
+  const { config, act } = management(t)
+  act('setup')
+  const other = '[mcp_servers.dsh_agent_extra]\ncommand = "keep"\n'
+  const text = readFileSync(config, 'utf8').replace(/^# .*$/gm, '').replace('65', '99')
+    .replace('[mcp_servers.dsh_agent]', '[mcp_servers."dsh_agent"]\nenabled = true')
+  writeFileSync(config, original + text + '\n[mcp_servers.dsh_agent.tools.test]\napproval_mode = "prompt"\n' + other)
+  assert.equal(act('status').mcp, 'ready')
+  assert.equal(act('disable').mcp, 'disabled')
+  assert.equal(act('update', 'codex', '48300').mcp, 'disabled')
+  const entry = parse(readFileSync(config, 'utf8')).mcp_servers.dsh_agent
+  assert.equal(entry.enabled, false)
+  assert.equal(entry.tool_timeout_sec, 99)
+  assert.equal(entry.tools.test.approval_mode, 'prompt')
+  assert.equal(act('enable').mcp, 'ready')
+  act('uninstall')
+  const after = readFileSync(config, 'utf8')
+  assert.ok(after.includes(original) && after.includes(other))
+  assert.ok(!parse(after).mcp_servers.dsh_agent)
+})
+
+test('JSON clients preserve options, other services and disabled state across updates and repairs', t => {
+  const { home, act } = management(t)
+  for (const [id, path, kind] of [
+    ['claude', '.claude.json', 'park'], ['cursor', '.cursor/mcp.json', 'park'],
+    ['opencode', '.config/opencode/opencode.json', 'enabled'],
+    ['opencode', '.config/opencode/opencode.json', 'disabled'],
+    ['antigravity', '.gemini/config/mcp_config.json', 'disabled']
+  ]) {
+    const file = join(home, path)
+    mkdirSync(join(file, '..'), { recursive: true })
+    const servers = { other: { command: 'keep' } }
+    const data = id === 'opencode' ? { mcp: kind === 'disabled' ? { servers } : servers } : { mcpServers: servers }
+    writeFileSync(file, JSON.stringify(data))
+    const readServers = () => {
+      const obj = JSON.parse(readFileSync(file))
+      const result = obj.mcpServers ?? obj.mcp.servers ?? obj.mcp
+      assert.deepEqual(result.other, servers.other)
+      return result
+    }
+    act('setup', id)
+    const obj = JSON.parse(readFileSync(file))
+    const entry = (obj.mcpServers ?? obj.mcp.servers ?? obj.mcp).dsh_agent
+    entry.custom = { retained: true }
+    writeFileSync(file, JSON.stringify(obj))
+    assert.equal(act('disable', id).mcp, 'disabled')
+    assert.equal(act('update', id, '48501').mcp, 'disabled')
+    if (kind === 'park') assert.equal(readServers().dsh_agent, undefined)
+    else assert.equal(readServers().dsh_agent[kind], kind === 'disabled')
+    assert.equal(act('enable', id).mcp, 'ready')
+    assert.deepEqual(readServers().dsh_agent.custom, entry.custom)
+    writeFileSync(file, readFileSync(file, 'utf8').replace('48501', '48502'))
+    assert.equal(act('status', id).mcp, 'conflict')
+    assert.equal(act('repair', id).mcp, 'ready')
+    assert.ok(JSON.stringify(readServers().dsh_agent).includes('48501'))
+    act('uninstall', id)
+    assert.equal(readServers().dsh_agent, undefined)
+  }
+})
+
+test('repair recovers missing Skill and broken manifest; empty and invalid files differ', t => {
+  const { home, root, skill, act, config } = management(t)
+  const dir = join(home, '.gemini/config')
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, 'mcp_config.json')
+  writeFileSync(file, '  \n')
+  assert.equal(act('setup', 'antigravity').mcp, 'ready')
+  writeFileSync(file, '{"other":')
+  assert.equal(act('status', 'antigravity').mcp, 'invalid')
+  assert.throws(() => act('repair', 'antigravity'), /无效/)
+  assert.equal(readFileSync(file, 'utf8'), '{"other":')
+  act('setup')
+  rmSync(skill, { recursive: true })
+  assert.equal(act('repair').skill, 'ready')
+  writeFileSync(join(root, 'dsh-agent-mcp/install.json'), '{')
+  assert.equal(act('repair').mcp, 'ready')
+  writeFileSync(config, original)
+  assert.equal(act('repair').mcp, 'ready')
+  assert.ok(readFileSync(config, 'utf8').startsWith(original))
+})
+
+test('removing a JSONC registration leaves adjacent comments and unrelated formatting intact', () => {
+  const other = '// keep this note\n    "other" : { "command" : "keep" }'
+  for (const body of ['"dsh_agent": {},\n    ' + other, other + ', "dsh_agent": {}', other + ', "dsh_agent": {},']) {
+    const result = jsonConfig('cursor', '{ "mcpServers": {\n    ' + body + '\n} }').render(undefined)
+    assert.ok(result.includes(other))
+    assert.ok(!result.includes('dsh_agent'))
+  }
 })

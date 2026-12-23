@@ -15,6 +15,7 @@ const { StateController } = await load(api + 'types/state/controller.js')
 test('DSH model projection, controller prompt admission and wait contract', async () => {
   const events = []
   const session = {
+    id: 'isolated',
     get seq() { return events.length },
     inheritedEventCount: 0,
     append(type, data) { events.push({ type, data, seq: events.length }) },
@@ -44,7 +45,7 @@ test('DSH model projection, controller prompt admission and wait contract', asyn
   }
   const agents = { createSession: async () => ({ agent }), resolveAgent: async () => ({ agent }) }
   const stateController = new StateController(ctx, { assistantOutput: async () => ({ records: [] }) })
-  stateController.readState = async () => ({ running: false, queue: [], pendingInput: [] })
+  stateController.readState = async () => ({ running: false, queue: [], pendingInput: [], cursor: session.seq - 1 })
   stateController.listen = () => ({
     async *observeStates() {
       yield { state: { active: false, running: false, pendingInput: [], cursor: session.seq - 1 } }
@@ -82,6 +83,15 @@ test('DSH model projection, controller prompt admission and wait contract', asyn
     assert.deepEqual(run.model, effective)
     assert.equal((await tasks.wait(run.taskId, 1000, signal)).text, 'ok ' + text)
   }
+  agent.followup({ source: { kind: 'user' }, content: [{ type: 'text', text: 'desktop input' }] })
+  await assert.rejects(tasks.send(agent.id, 'blocked', signal, project), /context changed/)
+  const { context } = await tasks.checkContext(agent.id, project, signal)
+  assert.equal(context.additionalTurns, 1)
+  const confirmed = await tasks.send(agent.id, 'continue', signal, project, context.revision)
+  assert.equal((await tasks.wait(confirmed.taskId, 1000, signal)).text, 'ok continue')
+  const snapshot = await tasks.checkTakeover(agent.id, confirmed.taskId, project, signal)
+  assert.equal(snapshot.takeover.action, 'review-changes')
+  assert.equal(snapshot.takeover.facts.status, 'completed')
   assert.equal(events.filter(e => e.type === 'model/selection').length, 1)
 })
 
@@ -275,4 +285,25 @@ test('DSH question waterfall keeps the desktop card live until the MCP answer wi
     controller.abort()
     await remoteFiber.dispose()
   }
+})
+
+test('native ToolsService denies delegated MCP calls only while the guard is installed', async () => {
+  const { Context } = await load('cordis/lib/index.js')
+  const { ToolsService } = await load('dsh-tools/lib/index.js')
+  const { registerRecursionGuard, delegationDescriptions } = await import('../build/recursion.js')
+  const ctx = new Context()
+  ctx.provide('systemPrompt', { tools() {} })
+  const tools = new ToolsService(ctx)
+  const root = { ctx, id: 'root', session: { id: 'root' } }
+  ctx.provide('agents', { get: id => id === root.id ? root : undefined })
+  const scope = ctx.inject(['tools', 'agents'], layer => registerRecursionGuard(layer, {
+    isDelegatedTurn: session => session.id === 'root'
+  }))
+  await scope
+  const exec = { name: 'mcp__dsh_agent__dsh_send', definition: { description: delegationDescriptions.dsh_send },
+    agent: { ctx, id: 'child', session: { id: 'child', header: { origin: 'subagent', parentSession: 'root' } } } }
+  assert.match(tools.checkGuards(exec)?.reason, /不能再次委派/)
+  assert.equal(tools.checkGuards({ ...exec, name: 'mcp__dsh_agent__dsh_list' }), undefined)
+  await scope.dispose()
+  assert.equal(tools.checkGuards(exec), undefined)
 })

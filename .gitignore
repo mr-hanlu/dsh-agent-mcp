@@ -46,3 +46,10 @@ next-env.d.ts
 .eslintcache
 .turbo
 .swc
+
+# packaging output
+/dist
+*.tgz
+
+# IDE
+/.idea

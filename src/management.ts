@@ -27,7 +27,7 @@ class ClientManager {
         return { rows: sessionId === undefined ? this.tasks.board() : this.tasks.board(sessionId) }
       }
       if (action === 'status') return { clients: clientStatus() }
-      if (action !== 'setup' && action !== 'update' && action !== 'uninstall') throw new Diagnostic('不支持的操作')
+      if (action !== 'setup' && action !== 'update' && action !== 'uninstall' && action !== 'repair' && action !== 'enable' && action !== 'disable') throw new Diagnostic('不支持的操作')
       manage(action, clientId(client))
       return { clients: clientStatus() }
     } catch (error) {

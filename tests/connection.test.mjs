@@ -6,8 +6,16 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
-import { apply } from '../build/index.js'
+import { apply, Config } from '../build/index.js'
 import { directory, discover, loadToken } from '../build/connection.js'
+
+test('strategy config defaults older installations to balanced and rejects unsupported values', () => {
+  assert.equal(Config({}).delegationStrategy.get(), 'balanced')
+  for (const delegationStrategy of ['proactive', 'balanced', 'manual']) {
+    assert.equal(Config({ delegationStrategy }).delegationStrategy.get(), delegationStrategy)
+  }
+  assert.throws(() => Config({ delegationStrategy: 'custom' }))
+})
 
 async function bind(port = 0, handler) {
   const server = createServer(handler)
@@ -25,12 +33,12 @@ async function freePort() {
 async function start(port) {
   const errors = []
   let update, dispose
-  const config = { port, limit: 4 }
+  const config = { port, limit: 4, delegationStrategy: 'balanced' }
   await apply({
     logger: { error: error => errors.push(error) },
     on: (_, fn) => { update = fn },
     effect: fn => { dispose = fn() }
-  }, Object.fromEntries(['port','limit','defaultProvider','defaultModel','defaultReasoningEffort','allowOverride']
+  }, Object.fromEntries(['port','limit','defaultProvider','defaultModel','defaultReasoningEffort','allowOverride','delegationStrategy']
     .map(key => [key, { get: () => config[key] }])))
   return { errors, dispose, change(value) { config.port = value; update() } }
 }

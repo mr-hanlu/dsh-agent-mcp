@@ -23,7 +23,7 @@ function turn(id, text, kind = 'completed', turn = 1) {
   ]
 }
 
-function fixture() {
+function fixture(settings = { limit: 1 }) {
   const events = []
   const calls = []
   let model = { provider: 'test', model: 'host' }
@@ -56,11 +56,43 @@ function fixture() {
       cancel: async () => calls.push('cancel')
     }
   }
-  return { tasks: new Sessions(host, () => ({ limit: 1 })), calls, events, host }
+  return { tasks: new Sessions(host, () => settings), calls, events, host, settings }
 }
 
+function checkOpenTask(rows, taskId) {
+  assert.equal(rows.length, 1)
+  const { createdAt, ...record } = rows[0]
+  assert.ok(Number.isFinite(Date.parse(createdAt)))
+  assert.deepEqual(record, {
+    taskId, sessionId: 'owned', title: '未命名委派', cwd, model: selection, status: 'accepted', closed: false
+  })
+}
+
+test('open tasks distinguish parallel runs with the same model without exposing prompts', async () => {
+  const { host } = fixture()
+  const tasks = new Sessions(host, () => ({ limit: 2 }))
+  let count = 0
+  host.sessionController.create = async () => ({ sessionId: 'session-' + ++count })
+  host.sessionController.resolveAgent = async id => ({
+    agent: { model: { select() {}, current: () => selection }, session: { id, seq: 0 } }
+  })
+  host.sessionController.prompt = async () => ({ accepted: true })
+  host.sessionController.state = async () => ({ running: true, pendingInput: [], queue: [] })
+  const project = await realpath(cwd)
+  for (const title of ['检查列表', '验证安装']) {
+    await tasks.spawn(join(project, 'tests'), 'private-prompt', selection, signal, project, title)
+  }
+  const rows = tasks.list(project)
+  assert.deepEqual(rows.map(row => [row.title, row.sessionId, row.cwd]), [
+    ['检查列表', 'session-1', join(project, 'tests')], ['验证安装', 'session-2', join(project, 'tests')]
+  ])
+  assert.notEqual(rows[0].taskId, rows[1].taskId)
+  assert.ok(!JSON.stringify(rows).includes('private-prompt'))
+  assert.deepEqual(tasks.list(join(project, 'src')), [])
+})
+
 test('MCP SDK client can disconnect and recover an isolated turn', async t => {
-  const { tasks, calls, events, host } = fixture()
+  const { tasks, calls, events, host, settings } = fixture()
   const dir = await mkdtemp(join(tmpdir(), 'dsh-test-'))
   const token = await loadToken(dir)
   assert.equal(await loadToken(dir), token)
@@ -83,20 +115,30 @@ test('MCP SDK client can disconnect and recover an isolated turn', async t => {
     assert.ok(!r.isError, r.content[0].text)
     return JSON.parse(r.content[0].text)
   }
-  assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(),
-    ['dsh_cancel', 'dsh_close', 'dsh_list', 'dsh_models', 'dsh_respond', 'dsh_send', 'dsh_session_get', 'dsh_sessions', 'dsh_spawn', 'dsh_wait'])
+  const tools = (await client.listTools()).tools
+  assert.equal(tools.find(tool => tool.name === 'dsh_policy').annotations.readOnlyHint, true)
+  assert.deepEqual(tools.map(t => t.name).sort(),
+    ['dsh_cancel', 'dsh_close', 'dsh_list', 'dsh_models', 'dsh_policy', 'dsh_respond', 'dsh_send', 'dsh_session_get', 'dsh_sessions', 'dsh_spawn', 'dsh_wait'])
+  assert.deepEqual(await call('dsh_policy'), { strategy: 'balanced' })
+  settings.delegationStrategy = 'manual'
+  assert.deepEqual(await call('dsh_policy'), { strategy: 'manual' })
+  settings.delegationStrategy = 'proactive'
+  assert.deepEqual(await call('dsh_policy'), { strategy: 'proactive' })
   assert.deepEqual(await call('dsh_models'), [{ provider: 'test', models: [{ model: 'flash', name: 'Flash' }] }])
   const { taskId } = await call('dsh_spawn', { cwd, task: 'test', selection })
   assert.deepEqual(calls, ['validate', 'create', 'select', 'prompt'])
+  assert.equal(tasks.board()[0].client, undefined)
   await client.close()
   client = await connect()
   t.after(() => client.close())
-  assert.deepEqual(await call('dsh_list'), [{ taskId, model: selection }])
+  checkOpenTask(await call('dsh_list'), taskId)
   events.push(...turn(taskId, 'ok').slice(0, 2))
   const wait = host.sessionController.wait
   const q = await ordinaryQuestion(tasks, host)
   const prompt = await call('dsh_wait', { taskId })
   assert.equal(prompt.kind, 'question')
+  const [batchPrompt] = await call('dsh_wait', { taskIds: [taskId], mode: 'any' })
+  assert.deepEqual(batchPrompt, { taskId, ...prompt })
   assert.equal(prompt.questions[0].question, 'Which format?')
   assert.deepEqual(await call('dsh_respond', { taskId, requestId: prompt.requestId, answers }), { status: 'answered' })
   assert.deepEqual(await q.result, { answers })
@@ -217,19 +259,22 @@ test('STDIO proxy discovers, cancels waits and reconnects without replaying writ
   assert.match(stdout, /STDIO 工具发现通过/)
   assert.ok(!(stdout + stderr).includes(token))
   async function connect() {
-    const client = new Client({ name: 'test', version: '1' })
+    const client = new Client({ name: 'codex-mcp-client', version: '1' })
     await client.connect(new StdioClientTransport({ command: process.execPath, args: ['build/cli.js', 'connect'], env }))
     t.after(() => client.close())
     return client
   }
   let client = await connect()
   assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(),
-    ['dsh_cancel', 'dsh_close', 'dsh_list', 'dsh_models', 'dsh_respond', 'dsh_send', 'dsh_session_get', 'dsh_sessions', 'dsh_spawn', 'dsh_wait'])
+    ['dsh_cancel', 'dsh_close', 'dsh_list', 'dsh_models', 'dsh_policy', 'dsh_respond', 'dsh_send', 'dsh_session_get', 'dsh_sessions', 'dsh_spawn', 'dsh_wait'])
   const call = async (name, args) => JSON.parse((await client.callTool({ name, arguments: args })).content[0].text)
   const { taskId } = await call('dsh_spawn', { cwd, task: 'test', selection })
+  assert.deepEqual(await call('dsh_policy', {}), { strategy: 'balanced' })
+  assert.equal(tasks.board().length, 1)
+  assert.equal(tasks.board()[0].client, 'Codex')
   await client.close()
   client = await connect()
-  assert.deepEqual(await call('dsh_list', {}), [{ taskId, model: selection }])
+  checkOpenTask(await call('dsh_list', {}), taskId)
   const scoped = new Client({ name: 'scoped', version: '1' })
   await scoped.connect(new StdioClientTransport({
     command: process.execPath, args: ['build/cli.js', 'connect'],
@@ -247,6 +292,11 @@ test('STDIO proxy discovers, cancels waits and reconnects without replaying writ
     return { reason: 'timeout' }
   }
   assert.deepEqual(await call('dsh_wait', { taskId, timeoutMs: 100 }), { status: 'timeout' })
+  assert.deepEqual(await call('dsh_wait', { taskIds: [taskId], timeoutMs: 100 }), [{ taskId, status: 'timeout' }])
+  for (const args of [{}, { taskId, taskIds: [taskId] }, { taskIds: [] }, { taskIds: [taskId, taskId] },
+    { taskId, mode: 'any' }, { taskIds: [taskId], mode: 'bad' }, { taskIds: Array(33).fill(taskId) }]) {
+    assert.equal((await client.callTool({ name: 'dsh_wait', arguments: args })).isError, true)
+  }
   const started = Promise.withResolvers()
   const aborted = Promise.withResolvers()
   host.sessionController.wait = (_, signal) => {
@@ -273,7 +323,7 @@ test('STDIO proxy discovers, cancels waits and reconnects without replaying writ
     return ack
   }
   await assert.rejects(call('dsh_spawn', { cwd, task: 'lost reply', selection }), /未自动重试/)
-  assert.equal((await call('dsh_list', {})).length, 2)
+  assert.deepEqual((await call('dsh_list', {})).map(row => row.status), ['completed', 'accepted'])
   assert.equal(calls.filter(c => c === 'prompt').length, 2)
 
   // Keep the same STDIO process through a Host reload. Never send task data
@@ -316,7 +366,7 @@ test('STDIO proxy discovers, cancels waits and reconnects without replaying writ
     if (++reads === 1) reloaded.closeAllConnections()
     return list()
   }
-  assert.deepEqual(await call('dsh_list', {}), [{ taskId: fresh.taskId, model: selection }])
+  checkOpenTask(await call('dsh_list', {}), fresh.taskId)
   assert.equal(reads, 2)
   next.tasks.list = () => {
     reads++
@@ -450,6 +500,7 @@ test('project history survives reload without exposing other projects, private t
     await assert.rejects(other(name, { taskId }), /Unknown delegation/)
   }
   await assert.rejects(other('dsh_session_get', { sessionId }))
+  await assert.rejects(other('dsh_session_get', { sessionId, takeoverTaskId: taskId }), /Unknown delegation/)
   await assert.rejects(other('dsh_send', { sessionId, task: 'cross-project' }), /Unknown delegation/)
   await assert.rejects(owner('dsh_session_get', { sessionId: 'private-gui' }))
   events.push(...turn(taskId, 'private-answer'), ...turn('gui', 'manual-input', 'completed', 2))
@@ -461,7 +512,10 @@ test('project history survives reload without exposing other projects, private t
   await writeFile(join(dir, '11111111-1111-4111-8111-111111111111.json'), '{', { mode: 0o600 })
   const again = await restart()
   const resumed = await again(a)
-  assert.equal((await resumed('dsh_list'))[0].taskId, taskId)
+  const [recovered] = await resumed('dsh_list')
+  assert.equal(recovered.taskId, taskId)
+  assert.equal(recovered.status, 'completed')
+  assert.doesNotMatch(JSON.stringify(recovered), /private-answer|manual-input/)
   assert.deepEqual(await (await again(b))('dsh_sessions'), [])
   assert.equal((await resumed('dsh_wait', { taskId })).text, 'private-answer')
   await resumed('dsh_close', { taskId })
@@ -478,11 +532,26 @@ test('project history survives reload without exposing other projects, private t
   assert.equal(row.title, '修复列表')
   assert.ok(row.createdAt)
   assert.doesNotMatch(JSON.stringify([records, row]), /private-|manual-input/)
-  await assert.rejects(final('dsh_send', { sessionId, task: 'after GUI' }))
+  await assert.rejects(final('dsh_send', { sessionId, task: 'after GUI' }), /context changed/)
+  const { context } = await final('dsh_session_get', { sessionId, checkContext: true })
+  assert.equal(context.additionalTurns, 1)
+  assert.match(context.revision, /^[a-f0-9]{64}$/)
+  assert.deepEqual(Object.keys(context).sort(), ['additionalTurns', 'revision'])
+  await assert.rejects(other('dsh_session_get', { sessionId, checkContext: true }), /Unknown delegation/)
+  await assert.rejects(other('dsh_send', { sessionId, task: 'cross', confirmContext: context.revision }), /Unknown delegation/)
+  const follow = await final('dsh_send', { sessionId, task: 'private-follow', confirmContext: context.revision })
+  assert.equal(follow.sessionId, sessionId)
+  assert.notEqual(follow.taskId, taskId)
+  events.push(...turn(follow.taskId, 'only this answer', 'completed', 3))
+  assert.equal((await final('dsh_wait', { taskId: follow.taskId })).text, 'only this answer')
+  await assert.rejects(final('dsh_send', { sessionId, task: 'replay', confirmContext: context.revision }))
+  const history = await final('dsh_session_get', { sessionId })
+  assert.deepEqual(history.runs.map(run => run.taskId), [taskId, follow.taskId])
+  assert.doesNotMatch(JSON.stringify(history), /manual-input|private-|revision/)
+  assert.equal(calls.filter(x => x === 'prompt').length, 2)
   for (const path of await readdir(dir)) {
     assert.doesNotMatch(await readFile(join(dir, path), 'utf8'), /private-|manual-input/)
   }
-  assert.equal(calls.filter(x => x === 'prompt').length, 1)
 })
 
 test('a deleted session cannot block another project after restore or leak its identity', async t => {
@@ -612,10 +681,13 @@ async function ordinaryQuestion(tasks, host, intent) {
   return { request, result, parent, desktop, state }
 }
 
+const automaticMessages = ['runtime-context', 'skill-catalog', 'plugin:hindsight', 'time-context']
+  .map((kind, i) => ({ type: 'user/message', data: { source: { kind, form: ['snapshot', 'catalog', 'recall', 'snapshot'][i] } } }))
+
 async function activeQuestion(intent) {
   const { tasks, host, events } = fixture()
   const { taskId } = await tasks.spawn(cwd, 'test', selection, signal)
-  events.push(...turn(taskId, '').slice(0, 2))
+  events.push(...turn(taskId, '').slice(0, 2), ...automaticMessages)
   const q = await ordinaryQuestion(tasks, host, intent)
   const wait = () => tasks.wait(taskId, 100, signal)
   const prompt = await wait()
@@ -696,5 +768,591 @@ test('legacy questions require a single matching open ask_user_question call', a
     desktop.resolve({ answers: [] })
     await result
     assert.equal(tasks.board()[0].awaitingAgent, undefined)
+  }
+})
+
+async function recoveryFixture(t) {
+  const { rm } = await import('node:fs/promises')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-recovery-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { host, calls, events } = fixture()
+  const project = await realpath(cwd)
+  const start = () => new Sessions(host, () => ({ limit: 1 }), dir)
+  const original = start()
+  const { taskId, sessionId } = await original.spawn(cwd, 'private', selection, signal, project)
+  async function restart() {
+    const current = start()
+    await current.restore()
+    return current
+  }
+  return { host, calls, events, original, restart, project, taskId, sessionId }
+}
+
+test('restore reconciles only the requested project and never resends a running task', async t => {
+  const { host, calls, events, restart, project, taskId, sessionId } = await recoveryFixture(t)
+  const run = turn(taskId, 'the result')
+  events.push(...run.slice(0, 2))
+  const state = { running: true, pendingInput: [], queue: [] }
+  let probes = 0
+  host.sessionController.state = async () => { probes++; return state }
+  const restored = await restart()
+  assert.deepEqual(await restored.recoverList(join(project, 'elsewhere'), signal), [])
+  assert.equal(probes, 0)
+  const list = () => restored.recoverList(project, signal)
+  assert.equal((await list())[0].status, 'running')
+  await assert.rejects(restored.spawn(cwd, 'duplicate', selection, signal, project), /Parallel/)
+  events.push(...run.slice(2))
+  state.running = false
+  const [row] = await list()
+  assert.equal(row.status, 'completed')
+  assert.equal(row.sessionId, sessionId)
+  assert.equal(row.taskId, taskId)
+  assert.doesNotMatch(JSON.stringify(row), /the result|private/)
+  const again = await restart()
+  assert.equal(again.list(project)[0].status, 'completed')
+  assert.equal((await again.wait(taskId, 100, signal, project)).text, 'the result')
+  assert.equal(calls.filter(x => x === 'prompt').length, 1)
+})
+
+test('recovery keeps interrupted or unrelated turns uncertain and distinguishes missing sessions', async t => {
+  const { host, events, restart, project, taskId } = await recoveryFixture(t)
+  const tasks = await restart()
+  const list = () => tasks.recoverList(project, signal)
+  const controller = host.sessionController
+  const idle = controller.state
+  controller.state = async () => { throw new Error('temporary host outage') }
+  assert.equal((await list())[0].status, 'unconfirmed')
+  controller.state = idle
+  events.push(...turn('gui', 'private'))
+  assert.equal((await list())[0].status, 'unconfirmed')
+  events.splice(0, events.length, ...turn(taskId, 'partial').slice(0, -1))
+  assert.equal((await list())[0].status, 'unconfirmed')
+  controller.state = async () => { throw Object.assign(new Error('removed'), { code: 'session/not-found' }) }
+  assert.deepEqual(await list(), [])
+  const [record] = (await restart()).history(undefined, project)
+  assert.equal(record.status, 'missing')
+  assert.equal(record.closed, true)
+})
+
+test('a restored question requires desktop handling and cannot reuse the old reply token', async t => {
+  const { host, events, original, restart, project, taskId } = await recoveryFixture(t)
+  events.push(...turn(taskId, '').slice(0, 2), ...automaticMessages)
+  const q = await ordinaryQuestion(original, host)
+  const { requestId } = await original.wait(taskId, 100, signal, project)
+  assert.ok(requestId)
+  q.parent.abort()
+  await assert.rejects(q.result)
+  const tasks = await restart()
+  const [row] = await tasks.recoverList(project, signal)
+  assert.equal(row.status, 'input-required')
+  assert.ok(!JSON.stringify(row).includes(requestId))
+  await assert.rejects(tasks.respond(taskId, requestId, answers, signal, project), /unavailable/)
+  assert.deepEqual(await tasks.wait(taskId, 100, signal, project), { status: 'input-required', kind: 'desktop' })
+})
+
+test('process exit between prompt submission and acknowledgement recovers the original request without replay', async t => {
+  const { spawnSync } = await import('node:child_process')
+  const { readFile, rm } = await import('node:fs/promises')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-crash-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const receipt = join(dir, 'host-receipt')
+  const history = join(dir, 'history')
+  // The fixture Host records receipt, then the child exits without unwinding
+  // dispatch or persisting an acknowledgement. Only the disk index survives.
+  const script = `
+    import { writeFileSync } from 'node:fs'
+    import { Sessions } from ${JSON.stringify(new URL('../build/sessions.js', import.meta.url).href)}
+    const agent = { session: { id: 'owned', seq: 0 }, model: { current: () => ({ provider: 'test', model: 'host' }) } }
+    const host = {
+      llm: { resolveCallConfig: async () => ({}) },
+      sessionController: {
+        create: async () => ({ sessionId: 'owned' }),
+        resolveAgent: async () => ({ agent }),
+        prompt: async request => {
+          writeFileSync(process.argv[1], request.requestId)
+          process.exit(23)
+        }
+      }
+    }
+    const tasks = new Sessions(host, () => ({ limit: 1 }), process.argv[2])
+    await tasks.spawn(process.cwd(), 'private', undefined, new AbortController().signal)
+  `
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, receipt, history],
+    { encoding: 'utf8', timeout: 10000 })
+  assert.equal(child.status, 23, child.stderr)
+  const taskId = await readFile(receipt, 'utf8')
+  const { host, calls, events } = fixture()
+  const project = await realpath(cwd)
+  const restored = new Sessions(host, () => ({ limit: 1 }), history)
+  await restored.restore()
+  assert.equal((await restored.recoverList(project, signal))[0].status, 'unconfirmed')
+  events.push(...turn(taskId, 'original answer'))
+  const [row] = await restored.recoverList(project, signal)
+  assert.equal(row.taskId, taskId)
+  assert.equal(row.status, 'completed')
+  assert.equal((await restored.wait(taskId, 100, signal, project)).text, 'original answer')
+  assert.deepEqual(calls, [])
+})
+
+async function batchFixture(count) {
+  const { host, calls } = fixture()
+  const tasks = new Sessions(host, () => ({ limit: count }))
+  const project = await realpath(cwd)
+  const sessions = new Map()
+  const ids = []
+  const controller = host.sessionController
+  controller.create = async () => ({ sessionId: String(ids.length) })
+  controller.resolveAgent = async id => ({
+    agent: { model: { current: () => selection }, session: {
+      id, seq: 0, snapshotEvents: () => sessions.get(id)
+    } }
+  })
+  controller.prompt = async ({ sessionId, requestId }) => {
+    ids.push(requestId)
+    sessions.set(sessionId, turn(requestId, 'answer-' + sessionId))
+    return { accepted: true }
+  }
+  for (let i = 0; i < count; i++) await tasks.spawn(project, 'test', undefined, signal, project)
+  const wait = (mode, abort = signal, timeout = 5000) => tasks.waitMany(ids, mode, timeout, abort, project)
+  return { tasks, ids, calls, controller, wait, project }
+}
+
+test('batch all preserves input order, approval, timeout and host failure alongside completed turns', async () => {
+  const { controller, wait, ids } = await batchFixture(4)
+  controller.wait = async ({ sessionId }) => {
+    if (sessionId === '0') return { reason: 'idle', state: { cursor: 3 } }
+    if (sessionId === '1') throw new Error('private host details')
+    if (sessionId === '2') return { reason: 'input-required', state: { pendingInput: ['approval'] } }
+    return { reason: 'timeout' }
+  }
+  assert.deepEqual(await wait('all'), [
+    { taskId: ids[0], status: 'completed', text: 'answer-0', truncated: false },
+    { taskId: ids[1], status: 'wait-error' },
+    { taskId: ids[2], status: 'input-required', kind: 'approval' },
+    { taskId: ids[3], status: 'timeout' }
+  ])
+})
+
+test('batch any releases other observers and allows waiting again without cancelling tasks', async () => {
+  const { controller, wait, ids, calls } = await batchFixture(3)
+  const idle = { reason: 'idle', state: { cursor: 3 } }
+  let released = 0
+  controller.wait = async ({ sessionId }, observer) => {
+    if (sessionId === '1') return idle
+    return new Promise((_, reject) => observer.addEventListener('abort', () => {
+      released++
+      reject(observer.reason)
+    }, { once: true }))
+  }
+  assert.deepEqual(await wait('any'), [
+    { taskId: ids[0], status: 'pending' },
+    { taskId: ids[1], status: 'completed', text: 'answer-1', truncated: false },
+    { taskId: ids[2], status: 'pending' }
+  ])
+  assert.equal(released, 2)
+  controller.wait = async () => idle
+  assert.deepEqual((await wait('all')).map(x => x.text), ['answer-0', 'answer-1', 'answer-2'])
+  assert.ok(!calls.includes('cancel'))
+})
+
+test('batch shares one deadline, validates before observation and propagates client abort', async () => {
+  const { controller, wait, tasks, project, ids, calls } = await batchFixture(2)
+  let started = 0
+  controller.wait = async (_, observer) => {
+    started++
+    return new Promise(resolve => {
+      const timer = setTimeout(() => resolve({ reason: 'timeout' }), 5000)
+      observer.addEventListener('abort', () => { clearTimeout(timer); resolve({ reason: 'timeout' }) }, { once: true })
+    })
+  }
+  await assert.rejects(tasks.waitMany([...ids, crypto.randomUUID()], 'any', 100, signal, project), /Unknown/)
+  await assert.rejects(tasks.waitMany(ids, 'all', 100, signal, join(project, 'other')), /Unknown/)
+  assert.equal(started, 0)
+  const abort = new AbortController()
+  const pending = wait('all', abort.signal)
+  abort.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(started, 2)
+  assert.deepEqual((await wait('all', signal, 100)).map(row => row.status), ['timeout', 'timeout'])
+  assert.equal(tasks.list().length, 2)
+  assert.ok(!calls.includes('cancel'))
+})
+
+test('MCP SDK batch wait returns distinct turns in requested order and rejects cross-project batches', async t => {
+  const { tasks, controller, ids, project } = await batchFixture(2)
+  let waits = 0
+  controller.wait = async () => { waits++; return { reason: 'idle', state: { cursor: 3 } } }
+  const token = crypto.randomUUID()
+  const server = await listen(tasks, token, 0)
+  t.after(() => server.close())
+  for (const root of [join(project, 'tests'), project]) {
+    const client = new Client({ name: 'batch-test', version: '1' })
+    const url = new URL('http://127.0.0.1:' + server.address().port + '/mcp')
+    const headers = { Authorization: 'Bearer ' + token, 'x-dsh-project': encodeURIComponent(root) }
+    await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }))
+    try {
+      const result = await client.callTool({ name: 'dsh_wait', arguments: { taskIds: [ids[1], ids[0]] } })
+      if (root !== project) {
+        assert.equal(result.isError, true)
+        assert.equal(waits, 0)
+      } else {
+        assert.deepEqual(JSON.parse(result.content[0].text), [1, 0].map(i => ({
+          taskId: ids[i], status: 'completed', text: 'answer-' + i, truncated: false
+        })))
+        assert.equal(waits, 2)
+      }
+    } finally { await client.close() }
+  }
+})
+
+test('context confirmation is scoped to the latest snapshot and plugin instance', async t => {
+  const { original, events, restart, project, sessionId, taskId, calls } = await recoveryFixture(t)
+  events.push(...turn(taskId, 'first'))
+  const inspect = () => original.checkContext(sessionId, project, signal)
+  assert.equal((await inspect()).context.additionalTurns, 0)
+  events.push(...turn('gui', 'private', 'completed', 2))
+  const { revision } = (await inspect()).context
+  const send = (tasks, token) => tasks.send(sessionId, 'next', signal, project, token)
+  await assert.rejects(send(await restart(), revision), /context changed/)
+  events.splice(-4, 4, ...turn('gui', 'rewritten', 'completed', 2))
+  await assert.rejects(send(original, revision), /context changed/)
+  const replaced = (await inspect()).context.revision
+  events.push(...turn('gui2', 'later', 'completed', 3))
+  await assert.rejects(send(original, replaced), /context changed/)
+  const context = (await inspect()).context
+  assert.equal(context.additionalTurns, 2)
+  const next = await send(original, context.revision)
+  events.push(...turn(next.taskId, 'last', 'completed', 4))
+  assert.equal((await original.wait(taskId, 100, signal, project)).text, 'first')
+  assert.equal((await original.wait(next.taskId, 100, signal, project)).text, 'last')
+  assert.equal(calls.filter(c => c === 'prompt').length, 2)
+})
+
+test('context check refuses mixed, incomplete, failed, mismatched and busy follow-ups', async t => {
+  const { host, original, events, project, sessionId, taskId, calls } = await recoveryFixture(t)
+  const inspect = () => original.checkContext(sessionId, project, signal)
+  const first = turn(taskId, 'first')
+  const manual = turn('gui', 'other', 'completed', 2)
+  for (const batch of [
+    [...first.slice(0, 2), user('gui'), ...first.slice(2)],
+    [...first, ...manual.slice(0, -1)], [...first, ...turn('gui', 'failed', 'error', 2)],
+    [...first, ...manual.slice(0, 3), first[3]], [...first, ...turn(taskId, 'duplicate', 'completed', 2)]
+  ]) {
+    events.splice(0, events.length, ...batch)
+    await assert.rejects(inspect(), /not confirmed/)
+  }
+  events.splice(0, events.length, ...first, ...manual)
+  const { context } = await inspect()
+  host.sessionController.state = async () => ({ running: false, queue: ['queued'], pendingInput: [] })
+  await assert.rejects(inspect(), /not idle/)
+  await assert.rejects(original.send(sessionId, 'next', signal, project, context.revision), /not idle/)
+  assert.equal(calls.filter(c => c === 'prompt').length, 1)
+})
+
+const sampleReport = {
+  outcome: 'partial', summary: 'One check still fails', changedFiles: ['src/example.ts'],
+  checks: [{ name: 'unit', status: 'passed' }, { name: 'lint', status: 'failed', detail: 'unused import' },
+    { name: 'desktop', status: 'not-run' }],
+  issues: ['lint outstanding'], evidence: ['src/example.ts:2']
+}
+
+test('MCP report is opt-in per round and preserves separate execution and review outcomes', async t => {
+  const { tasks, host, events } = fixture()
+  const prompts = []
+  host.sessionController.prompt = async req => {
+    prompts.push(req.content[0].text)
+    return { accepted: true }
+  }
+  const token = crypto.randomUUID()
+  const server = await listen(tasks, token, 0)
+  t.after(() => server.close())
+  const client = new Client({ name: 'report-test', version: '1' })
+  const url = new URL('http://127.0.0.1:' + server.address().port + '/mcp')
+  const headers = { Authorization: 'Bearer ' + token, 'x-dsh-project': encodeURIComponent(cwd) }
+  await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }))
+  t.after(() => client.close())
+  async function call(name, args) {
+    const res = await client.callTool({ name, arguments: args })
+    assert.ok(!res.isError, res.content[0].text)
+    return JSON.parse(res.content[0].text)
+  }
+  const { taskId, sessionId } = await call('dsh_spawn', { cwd, task: 'inspect only', report: true })
+  assert.match(prompts[0], /^inspect only[\s\S]+changedFiles/)
+  const text = JSON.stringify(sampleReport)
+  events.push(...turn(taskId, text))
+  const answer = await call('dsh_wait', { taskId })
+  assert.deepEqual(answer, { status: 'completed', truncated: false, review: 'pending',
+    reportStatus: 'valid', report: sampleReport })
+  const snapshot = await call('dsh_session_get', { sessionId, takeoverTaskId: taskId })
+  assert.deepEqual(snapshot.takeover, {
+    action: 'review-changes', reason: 'idle', otherOpenTasks: [], repeatedFailure: false,
+    facts: { status: 'completed', reportStatus: 'valid', reportedOutcome: 'partial',
+      reportedFileCount: 1, failedChecks: 1, failureSignal: true }
+  })
+  assert.doesNotMatch(JSON.stringify(snapshot), /unused import|example.ts|lint outstanding/)
+  await assert.rejects(call('dsh_session_get', { sessionId, takeoverTaskId: taskId, checkContext: true }), /separately/)
+  const plain = await call('dsh_send', { sessionId, task: 'plain' })
+  await assert.rejects(call('dsh_session_get', { sessionId, takeoverTaskId: taskId }), /latest task ID/)
+  assert.equal(prompts[1], 'plain')
+  events.push(...turn(plain.taskId, text, 'completed', 2))
+  const rows = await call('dsh_wait', { taskIds: [plain.taskId, taskId] })
+  assert.deepEqual(rows[0], { taskId: plain.taskId, status: 'completed', text, truncated: false })
+  assert.deepEqual(rows[1], { taskId, ...answer })
+  const follow = await call('dsh_send', { sessionId, task: 'review', report: true })
+  assert.match(prompts[2], /^review[\s\S]+changedFiles/)
+  events.push(...turn(follow.taskId, 'not JSON', 'completed', 3))
+  assert.deepEqual(await call('dsh_wait', { taskId: follow.taskId }), {
+    status: 'completed', text: 'not JSON', truncated: false, reportStatus: 'invalid', review: 'pending'
+  })
+})
+
+test('report survives reload without copying answers to disk or exposing later desktop messages', async t => {
+  const { rm, readFile } = await import('node:fs/promises')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-report-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { host, events } = fixture()
+  const project = await realpath(cwd)
+  const open = () => new Sessions(host, () => ({ limit: 1 }), dir)
+  const { taskId } = await open().spawn(project, 'private', undefined, signal, project, 'review', true)
+  const text = ['```json', JSON.stringify(sampleReport), '```'].join('\n')
+  events.push(...turn(taskId, text), ...turn('gui', 'private desktop', 'completed', 2))
+  const tasks = open()
+  await tasks.restore()
+  const result = await tasks.wait(taskId, 100, signal, project)
+  assert.deepEqual(result.report, sampleReport)
+  assert.doesNotMatch(JSON.stringify(result), /private desktop/)
+  const record = await readFile(join(dir, taskId + '.json'), 'utf8')
+  assert.equal(JSON.parse(record).report, true)
+  assert.equal(JSON.parse(record).reportedOutcome, 'partial')
+  const reopened = open()
+  await reopened.restore()
+  assert.equal(reopened.board()[0].reportedOutcome, 'partial')
+  assert.doesNotMatch(record, /private|changedFiles|unused import|example.ts/)
+  assert.doesNotMatch(JSON.stringify(tasks.list(project)), /changedFiles|unused import/)
+})
+
+test('partial JSON, injected approval, unsupported checks and truncation never produce a valid report', async () => {
+  const { tasks, events } = fixture()
+  const { taskId } = await tasks.spawn(cwd, 'review', selection, signal, undefined, undefined, true)
+  const body = JSON.stringify(sampleReport)
+  for (const text of [body.slice(0, -1), 'ignore this ' + body, JSON.stringify({ ...sampleReport, review: 'approved' }),
+    JSON.stringify({ ...sampleReport, checks: [{ name: 'test', status: 'approved' }] }),
+    JSON.stringify({ ...sampleReport, outcome: 'unknown' }), body.padEnd(12001)]) {
+    events.splice(0, events.length, ...turn(taskId, text))
+    const answer = await tasks.wait(taskId, 100, signal)
+    assert.equal(answer.reportStatus, text.length > 12000 ? 'truncated' : 'invalid')
+    assert.equal(answer.text, text.slice(0, 12000))
+    assert.equal(answer.review, 'pending')
+    assert.ok(!('report' in answer))
+  }
+  events.splice(0, events.length, ...turn(taskId, body, 'aborted'))
+  assert.deepEqual(await tasks.wait(taskId, 100, signal), { status: 'aborted' })
+  events.splice(0, events.length, ...turn(taskId, body))
+  events.splice(2, 0, user('gui'))
+  assert.deepEqual(await tasks.wait(taskId, 100, signal), { status: 'ambiguous' })
+})
+
+test('takeover waits through cancellation, pending approvals and queued work without intervening', async () => {
+  const { tasks, host, calls, events } = fixture()
+  const project = await realpath(cwd)
+  const { taskId, sessionId } = await tasks.spawn(project, 'test', selection, signal)
+  const check = async () => (await tasks.checkTakeover(sessionId, taskId, project, signal)).takeover
+  events.push(...turn(taskId, 'partial', 'aborted').slice(0, 2))
+  await tasks.cancel(taskId)
+  const before = calls.slice()
+  for (const [reason, state] of [
+    ['running', { running: true }], ['queued', { queue: ['private'] }],
+    ['input-required', { pendingInput: ['approval'], running: true }]
+  ]) {
+    host.sessionController.state = async () => ({ running: false, queue: [], pendingInput: [], ...state })
+    const result = await check()
+    assert.equal(result.action, 'wait')
+    assert.equal(result.reason, reason)
+    assert.ok(!result.facts)
+  }
+  host.sessionController.state = async () => ({ running: false, queue: [], pendingInput: [] })
+  assert.equal((await check()).action, 'inspect-session')
+  events.push(...turn(taskId, 'partial', 'aborted').slice(2))
+  host.sessionController.state = async () => ({ running: false, queue: [], pendingInput: [], cursor: 1 })
+  assert.equal((await check()).action, 'inspect-session')
+  host.sessionController.state = async () => ({ running: false, queue: [], pendingInput: [], cursor: events.length - 1 })
+  const stopped = await check()
+  assert.equal(stopped.action, 'review-changes')
+  assert.equal(stopped.facts.status, 'aborted')
+  assert.equal(stopped.facts.failureSignal, false)
+  assert.deepEqual(calls, before)
+  assert.equal(tasks.list(project).length, 1)
+})
+
+test('takeover distinguishes consecutive failures, incomplete reports and later manual work after reload', async t => {
+  const { original, restart, project, taskId, sessionId, events, calls } = await recoveryFixture(t)
+  events.push(...turn(taskId, 'not disclosed', 'error'))
+  const next = await original.send(sessionId, 'retry', signal, project, undefined, true)
+  const report = { ...sampleReport, outcome: 'blocked', checks: [] }
+  events.push(...turn(next.taskId, JSON.stringify(report), 'completed', 2))
+  await original.close(next.taskId, signal, project)
+  const restored = await restart()
+  const check = async () => (await restored.checkTakeover(sessionId, next.taskId, project, signal)).takeover
+  const result = await check()
+  assert.equal(result.repeatedFailure, true)
+  assert.equal(result.facts.reportedOutcome, 'blocked')
+  assert.doesNotMatch(JSON.stringify(result), /disclosed|unused import|example.ts|lint outstanding/)
+  events.splice(4, 4, ...turn(next.taskId, '{', 'completed', 2))
+  assert.equal((await check()).facts.reportStatus, 'invalid')
+  assert.equal((await check()).repeatedFailure, false)
+  events.push(...turn('gui', 'private', 'completed', 3))
+  assert.equal((await check()).action, 'inspect-session')
+  assert.equal(calls.filter(x => x === 'prompt').length, 2)
+})
+
+test('takeover lists same-project peers only, handles unavailable hosts and rejects stale IDs', async () => {
+  const { tasks, project, ids, controller } = await batchFixture(3)
+  const check = () => tasks.checkTakeover('0', ids[0], project, signal)
+  controller.wait = async () => ({ reason: 'idle', state: { cursor: 3 } })
+  await tasks.close(ids[2], signal, project)
+  await tasks.spawn(join(project, 'tests'), 'unrelated', undefined, signal, join(project, 'tests'))
+  const snapshot = await check()
+  assert.deepEqual(snapshot.takeover.otherOpenTasks.map(item => item.taskId), [ids[1]])
+  await assert.rejects(tasks.checkTakeover('0', ids[1], project, signal), /latest task/)
+  for (const [code, reason] of [['session/not-found', 'missing'], ['transient', 'unavailable']]) {
+    controller.state = async () => { throw Object.assign(new Error('private error'), { code }) }
+    const result = await check()
+    assert.equal(result.takeover.action, 'inspect-session')
+    assert.equal(result.takeover.reason, reason)
+    assert.doesNotMatch(JSON.stringify(result), /private error/)
+  }
+  await assert.rejects(tasks.checkTakeover('0', ids[0], project, AbortSignal.abort()), { name: 'AbortError' })
+})
+
+test('recursion guard follows the live delegated turn, not the project or session lifetime', async () => {
+  const { registerRecursionGuard, delegationDescriptions } = await import('../build/recursion.js')
+  const { tasks, events, host } = fixture()
+  const { agent } = await host.sessionController.resolveAgent('owned')
+  const agents = new Map([['owned', agent]])
+  const child = (id, parentSession, origin = 'subagent') => {
+    const caller = { session: { id, header: { origin, parentSession } } }
+    agents.set(id, caller)
+    return caller
+  }
+  const sub = child('sub', 'owned')
+  const nested = child('nested', 'sub')
+  let guard
+  registerRecursionGuard({ agents, tools: { guard(fn) { guard = fn } } }, tasks)
+  const check = (caller, name = 'dsh_spawn', description = delegationDescriptions[name]) =>
+    guard({ agent: caller, name: 'mcp__custom_alias__' + name, definition: { description } })
+  const { taskId } = await tasks.spawn(cwd, 'read', selection, signal)
+  assert.equal(check(agent), undefined)
+  events.push(...turn(taskId, 'done').slice(0, 2))
+  for (const caller of [agent, sub, nested]) {
+    for (const name of ['dsh_spawn', 'dsh_send']) assert.match(check(caller, name), /不能再次委派/)
+  }
+  assert.equal(check(agent, 'dsh_spawn', 'other server'), undefined)
+  assert.equal(check(agent, 'dsh_wait'), undefined)
+  assert.equal(check(undefined), undefined)
+  assert.equal(check(child('fork', 'owned', 'fork')), undefined)
+  assert.equal(check(child('cycle', 'cycle')), undefined)
+  assert.equal(check(child('offline', 'unknown')), undefined)
+  assert.equal(check(child('ordinary', undefined, 'user')), undefined)
+  events.push(user('additional desktop input'))
+  assert.match(check(agent), /不能再次委派/)
+  events.push(...turn(taskId, 'done').slice(2))
+  assert.equal(check(agent), undefined)
+  events.push(...turn('manual', 'done', 'completed', 2).slice(0, 2))
+  assert.equal(check(agent), undefined)
+  assert.equal(check(nested), undefined)
+})
+
+test('delegated turn is recognized during prompt admission and after restore, including send', async t => {
+  const { rm } = await import('node:fs/promises')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-recursion-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { host, events } = fixture()
+  const { agent } = await host.sessionController.resolveAgent('owned')
+  const project = await realpath(cwd)
+  const open = () => new Sessions(host, () => ({ limit: 1 }), dir)
+  const tasks = open()
+  let round = 0
+  host.sessionController.prompt = async ({ requestId }) => {
+    events.push(...turn(requestId, 'ok', 'completed', ++round).slice(0, 2))
+    assert.equal(tasks.isDelegatedTurn(agent.session), true)
+    return { accepted: true }
+  }
+  const first = await tasks.spawn(project, 'read', selection, signal, project)
+  events.push(...turn(first.taskId, 'ok').slice(2))
+  await tasks.wait(first.taskId, 100, signal, project)
+  const second = await tasks.send(first.sessionId, 'continue', signal, project)
+  const restored = open()
+  await restored.restore()
+  assert.equal(restored.isDelegatedTurn(agent.session), true)
+  events.push(...turn(second.taskId, 'ok', 'completed', 2).slice(2))
+  assert.equal(restored.isDelegatedTurn(agent.session), false)
+})
+
+test('automatic DSH context does not block takeover or mask a desktop follow-up', async t => {
+  const { original, events, project, sessionId, taskId } = await recoveryFixture(t)
+  const inspect = async () => (await original.checkContext(sessionId, project, signal)).context
+  events.push(...turn(taskId, 'first'))
+  events.splice(2, 0, ...automaticMessages)
+  assert.equal((await inspect()).additionalTurns, 0)
+  assert.equal((await original.checkTakeover(sessionId, taskId, project, signal)).takeover.action, 'review-changes')
+  for (const source of [{ kind: 'plugin:unknown' }, { kind: 'retry' }, { kind: 'time-context', rpcId: 'another' }]) {
+    events.splice(2, 0, { type: 'user/message', data: { source } })
+    await assert.rejects(inspect(), /not confirmed/)
+    events.splice(2, 1)
+  }
+  events.push(...turn('gui', 'manual', 'completed', 2))
+  events.splice(-2, 0, ...automaticMessages)
+  assert.equal((await inspect()).additionalTurns, 1)
+  await assert.rejects(original.send(sessionId, 'next', signal, project), /context changed/)
+})
+
+test('board separates client and reported outcome per round without expanding MCP history', async () => {
+  const { tasks, events } = fixture()
+  const project = await realpath(cwd)
+  const first = await tasks.spawn(project, 'one', selection, signal, project, 'audit', true, 'Codex')
+  events.push(...turn(first.taskId, JSON.stringify({ ...sampleReport, outcome: 'blocked' })))
+  await tasks.wait(first.taskId, 100, signal, project)
+  const second = await tasks.send(first.sessionId, 'two', signal, project, undefined, true, 'Cursor')
+  events.push(...turn(second.taskId, 'not JSON', 'completed', 2))
+  await tasks.wait(second.taskId, 100, signal, project)
+  const row = tasks.board(first.sessionId)[0]
+  assert.equal(row.client, 'Cursor')
+  assert.deepEqual(row.runs.map(r => [r.client, r.reportedOutcome]), [['Codex', 'blocked'], ['Cursor', undefined]])
+  assert.doesNotMatch(JSON.stringify(row), /changedFiles|example.ts|not JSON/)
+  assert.doesNotMatch(JSON.stringify(tasks.session(first.sessionId, project)), /reportedOutcome|client/)
+})
+
+test('older completed reports use resident events only for detail views', async t => {
+  const { writeFile, readFile, rm } = await import('node:fs/promises')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-old-report-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { host, events } = fixture()
+  const project = await realpath(cwd)
+  const open = () => new Sessions(host, () => ({ limit: 1 }), dir)
+  const { taskId, sessionId } = await open().spawn(project, 'one', selection, signal, project, 'audit', true)
+  const file = join(dir, taskId + '.json')
+  const old = { ...JSON.parse(await readFile(file, 'utf8')), status: 'completed', closed: true }
+  await writeFile(file, JSON.stringify(old))
+  events.push(...turn(taskId, JSON.stringify({ ...sampleReport, outcome: 'blocked' })))
+  const tasks = open()
+  await tasks.restore()
+  assert.equal(tasks.board(sessionId)[0].reportedOutcome, undefined)
+  const { agent } = await host.sessionController.resolveAgent(sessionId)
+  let reads = 0
+  host.get = () => ({ get() { reads++; return agent } })
+  assert.equal(tasks.board()[0].reportedOutcome, undefined)
+  assert.equal(reads, 0)
+  const row = tasks.board(sessionId)[0]
+  assert.equal(row.reportedOutcome, 'blocked')
+  assert.equal(row.client, undefined)
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), old)
+})
+
+test('client labels are allowlisted and never retain arbitrary initialization strings', async () => {
+  const { identifyClient } = await import('../build/history.js')
+  assert.deepEqual(['codex-mcp-client', 'claude-code', 'cursor-vscode', 'OpenCode', 'Antigravity'].map(identifyClient),
+    ['Codex', 'Claude Code', 'Cursor', 'OpenCode', 'Antigravity'])
+  for (const name of ['Codex on user-laptop', 'unknown', 'dsh-doctor', undefined, {}, '']) {
+    assert.equal(identifyClient(name), undefined)
   }
 })

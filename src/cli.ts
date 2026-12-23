@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { JSONRPCMessageSchema, type JSONRPCMessage, type RequestId } from '@modelcontextprotocol/sdk/types.js'
+import { identifyClient, type ClientSource } from './history.js'
 import { Diagnostic, discover, validPort } from './connection.js'
 
 // The plugin uses stateless HTTP with JSON responses. Keep the caller's
@@ -18,6 +19,7 @@ async function abortable<T>(work: Promise<T>, signal: AbortSignal) {
 
 async function connect(endpoint: Awaited<ReturnType<typeof discover>>) {
   const transport = new StdioServerTransport()
+  let client: ClientSource | undefined
   const pending = new Map<RequestId, AbortController>()
   const stopped = new AbortController()
   const port = String(endpoint.port)
@@ -32,7 +34,7 @@ async function connect(endpoint: Awaited<ReturnType<typeof discover>>) {
     if (message.method === 'tools/list') return true
     if (message.method !== 'tools/call') return false
     const name = (message.params as { name?: unknown } | undefined)?.name
-    return name === 'dsh_list' || name === 'dsh_models' ||
+    return name === 'dsh_policy' || name === 'dsh_list' || name === 'dsh_models' ||
       name === 'dsh_sessions' || name === 'dsh_session_get'
   }
 
@@ -65,6 +67,7 @@ async function connect(endpoint: Awaited<ReturnType<typeof discover>>) {
           headers: {
             Authorization: auth.authorization, 'Content-Type': 'application/json',
             Accept: 'application/json, text/event-stream',
+            ...(client ? { 'x-dsh-client': client } : {}),
             'x-dsh-project': encodeURIComponent(process.env.DSH_PROJECT_ROOT ?? process.cwd())
           },
           body: JSON.stringify(message),
@@ -136,7 +139,13 @@ async function connect(endpoint: Awaited<ReturnType<typeof discover>>) {
       if (id !== undefined) pending.delete(id)
     }
   }
-  transport.onmessage = message => { void forward(message).catch(() => transport.close()) }
+  transport.onmessage = message => {
+    if ('method' in message && message.method === 'initialize') {
+      const info = message.params?.clientInfo as { name?: unknown } | undefined
+      client = identifyClient(info?.name)
+    }
+    void forward(message).catch(() => transport.close())
+  }
   await transport.start()
 }
 
@@ -173,7 +182,7 @@ async function main() {
     try {
       await client.connect(transport, { timeout: 10000 })
       const { tools } = await client.listTools(undefined, { timeout: 10000 })
-      const missing = ['models', 'spawn', 'send', 'respond', 'wait', 'list', 'cancel', 'close', 'sessions', 'session_get']
+      const missing = ['policy', 'models', 'spawn', 'send', 'respond', 'wait', 'list', 'cancel', 'close', 'sessions', 'session_get']
         .map(id => 'dsh_' + id).filter(name => !tools.some(tool => tool.name === name))
       if (missing.length) throw new Diagnostic('当前 DSH 缺少工具 ' + missing.join(', ') + '，请更新并重载插件')
       console.log('STDIO 工具发现通过')

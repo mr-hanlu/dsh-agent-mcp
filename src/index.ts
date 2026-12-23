@@ -1,3 +1,4 @@
+import { registerRecursionGuard, type GuardContext } from './recursion.js'
 import schema from '@deepseek-ai/schemastery'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -14,11 +15,12 @@ export const Config = schema.object({
   defaultModel: schema.string().default('').volatile(),
   defaultReasoningEffort: schema.string().default('').volatile(),
   allowOverride: schema.boolean().default(true).volatile(),
+  delegationStrategy: schema.union(['proactive', 'balanced', 'manual']).default('balanced').volatile(),
   limit: schema.number().min(1).max(32).step(1).default(4).volatile().description('同时执行的委派任务数量。')
 })
 
 export async function apply(ctx: Host & {
-  inject?(keys: string[], setup: (ctx: ManagementContext) => void): unknown
+  inject?(keys: string[], setup: (ctx: ManagementContext & GuardContext) => void): unknown
   effect(fn: () => () => void | Promise<void>): unknown
   on(event: 'user-questions/request', listener: (request: QuestionRequest, next: () => Promise<unknown>) => Promise<unknown>,
     options: { global: true; prepend: true }): unknown
@@ -29,11 +31,13 @@ export async function apply(ctx: Host & {
     limit: config.limit.get(),
     defaultProvider: config.defaultProvider.get(), defaultModel: config.defaultModel.get(),
     defaultReasoningEffort: config.defaultReasoningEffort.get(),
-    allowOverride: config.allowOverride.get()
+    allowOverride: config.allowOverride.get(),
+    delegationStrategy: config.delegationStrategy.get()
   }), join(directory(config.port.get()), 'history'))
   await tasks.restore()
   ctx.on('user-questions/request', (request, next) => tasks.onQuestion(request, next),
     { global: true, prepend: true })
+  ctx.inject?.(['tools', 'agents'], layer => registerRecursionGuard(layer, tasks))
   ctx.inject?.(['typert'], layer => registerManagement(layer, tasks))
   async function open(port: number) {
     const token = await loadToken(directory(port))
