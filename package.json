@@ -1,6 +1,8 @@
 {
   "name": "dsh-agent-mcp",
   "version": "0.2.1",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "mr-hanlu",
   "type": "module",
   "main": "build/index.js",
   "files": [
