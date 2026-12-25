@@ -105,7 +105,7 @@ function missingSession(error: unknown) {
 // the revision, but do not count them as another person entering the turn.
 function automaticContext({ kind, rpcId, form }: Message['source']) {
   return rpcId === undefined && (kind === 'runtime-context' || kind === 'skill-catalog' ||
-    kind === 'time-context' || (kind === 'plugin:hindsight' && form === 'recall'))
+    kind === 'time-context' || kind === 'ptc-mode' || (kind === 'plugin:hindsight' && form === 'recall'))
 }
 
 function singleOpenTurn(events: Event[], taskId: string) {

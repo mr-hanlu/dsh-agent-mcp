@@ -681,8 +681,8 @@ async function ordinaryQuestion(tasks, host, intent) {
   return { request, result, parent, desktop, state }
 }
 
-const automaticMessages = ['runtime-context', 'skill-catalog', 'plugin:hindsight', 'time-context']
-  .map((kind, i) => ({ type: 'user/message', data: { source: { kind, form: ['snapshot', 'catalog', 'recall', 'snapshot'][i] } } }))
+const automaticMessages = ['runtime-context', 'skill-catalog', 'plugin:hindsight', 'time-context', 'ptc-mode']
+  .map((kind, i) => ({ type: 'user/message', data: { source: { kind, form: ['snapshot', 'catalog', 'recall', 'snapshot', undefined][i] } } }))
 
 async function activeQuestion(intent) {
   const { tasks, host, events } = fixture()
