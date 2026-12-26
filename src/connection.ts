@@ -1,10 +1,11 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 export const name = 'dsh-agent-mcp'
-export const version = '0.2.1'
+export const version: string = createRequire(import.meta.url)('../package.json').version
 const base = () => join(homedir(), '.dsh', name)
 export const directory = (port: number) => join(base(), String(port))
 

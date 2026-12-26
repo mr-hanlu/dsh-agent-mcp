@@ -37,8 +37,18 @@ export function target(id: ClientId) {
     paths.antigravity = [join(legacy, 'mcp_config.json'), legacy]
   }
   const [config, dir] = paths[id]
+  const instructions = {
+    codex: join(codex, 'AGENTS.md'),
+    claude: join(claude, 'rules', 'dsh-delegate.md'),
+    opencode: join(open, 'AGENTS.md'),
+    antigravity: join(google, 'AGENTS.md'),
+    cursor: undefined
+  }[id]
+  const override = id === 'codex' ? join(codex, 'AGENTS.override.md') : undefined
+  // Creating AGENTS.md would suppress OpenCode's fallback to Claude's global rules.
+  const fallback = id === 'opencode' && existsSync(join(home, '.claude', 'CLAUDE.md'))
   const managed = id === 'codex' ? join(codex, 'dsh-agent-mcp') : join(home, '.dsh', 'dsh-agent-mcp', 'clients', id)
-  return { id, config, managed, stateFile: join(managed, 'install.json'), skill: join(dir, 'skills', 'dsh-delegate'),
+  return { id, config, managed, instructions, override, fallback, stateFile: join(managed, 'install.json'), skill: join(dir, 'skills', 'dsh-delegate'),
     alternate: id === 'codex' ? join(codex, 'skills', 'dsh-delegate') : undefined }
 }
 export type Target = ReturnType<typeof target>
@@ -74,6 +84,7 @@ export function jsonConfig(id: ClientId, original: string | undefined) {
   if (id === 'opencode' && nested && data.mcp?.dsh_agent !== undefined) {
     throw new Diagnostic('OpenCode 同时存在旧条目和新版配置，请先处理冲突')
   }
+  const container = findNodeAtLocation(parseTree(text)!, path) ? undefined : path.join('.')
   let parent = data
   for (const key of path) {
     if (parent[key] === undefined) parent[key] = Object.create(null)
@@ -81,16 +92,31 @@ export function jsonConfig(id: ClientId, original: string | undefined) {
     if (!parent || typeof parent !== 'object' || Array.isArray(parent)) throw new Diagnostic('MCP 配置格式异常')
   }
   return {
-    nested,
+    nested, container,
     existing: parent.dsh_agent,
 
-    render(value: unknown) {
-      if (value === undefined && parent.dsh_agent === undefined) return original ?? ''
+    render(value: unknown, ownedContainer?: string) {
       const location = [...path, 'dsh_agent']
-      const edits = value === undefined ? removeProperty(text, location) : modify(text, location, value, {})
-      const result = applyEdits(text, edits)
-      if (value === undefined) delete parent.dsh_agent
-      else parent.dsh_agent = value
+      let result = text
+      if (value !== undefined) {
+        result = applyEdits(text, modify(text, location, value, {}))
+        parent.dsh_agent = value
+      } else {
+        if (parent.dsh_agent !== undefined) {
+          result = applyEdits(text, removeProperty(text, location))
+          delete parent.dsh_agent
+        } else if (container) return original ?? ''
+        // A user may have added comments or siblings since connection.
+        if (ownedContainer === path.join('.') && !Object.keys(parent).length) {
+          const property = findNodeAtLocation(parseTree(result)!, path)!.parent!
+          const fragment = result.slice(property.offset, property.offset + property.length)
+          if (!fragment.includes('//') && !fragment.includes('/*')) {
+            result = applyEdits(result, removeProperty(result, path))
+            const owner = path.length === 1 ? data : data[path[0]]
+            delete owner[path.at(-1)!]
+          }
+        }
+      }
       if (!isDeepStrictEqual(decode(result, comments), decode(JSON.stringify(data), comments))) {
         throw new Diagnostic('修改会影响其他配置，已停止')
       }
@@ -108,7 +134,9 @@ function removeProperty(text: string, path: string[]) {
   const edits = [{ offset: property.offset, length: property.length, content: '' }]
   const scanner = createScanner(text, true)
   scanner.setPosition(property.offset + property.length)
-  if (scanner.scan() === SyntaxKind.CommaToken) {
+  // The installer appends its property after the preceding comma. Leave
+  // any original trailing comma (including comments before it) in place.
+  if ((index === 0 || index < siblings.length - 1) && scanner.scan() === SyntaxKind.CommaToken) {
     edits.push({ offset: scanner.getTokenOffset(), length: 1, content: '' })
   } else if (index > 0) {
     const previous = siblings[index - 1]

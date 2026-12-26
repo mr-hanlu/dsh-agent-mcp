@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { symlinkSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync } from 'node:fs'
+import { statSync, chmodSync, symlinkSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parse } from 'smol-toml'
@@ -83,6 +84,8 @@ test('failure committing the manifest restores config and the previous skill', t
   const before = readFileSync(config)
   const manifest = join(root, 'dsh-agent-mcp/install.json')
   const state = readFileSync(manifest)
+  const rule = join(root, 'AGENTS.md')
+  writeFileSync(rule, 'manual replacement')
   const inject = join(home, 'failure.cjs')
   writeFileSync(inject, `
     const fs = require('node:fs')
@@ -96,6 +99,8 @@ test('failure committing the manifest restores config and the previous skill', t
   assert.match(run('update --port 47822', false, ['--require', inject]), /已回滚/)
   assert.deepEqual(readFileSync(config), before)
   assert.deepEqual(readFileSync(manifest), state)
+  assert.equal(readFileSync(rule, 'utf8'), 'manual replacement')
+  run('update')
   assert.ok(existsSync(join(skill, 'SKILL.md')))
   assert.match(run('setup codex'), /无需更改/)
 })
@@ -140,7 +145,8 @@ test('five clients can coexist, update and uninstall independently', t => {
     assert.ok(get(item))
     assert.ok(existsSync(join(item.skill, 'SKILL.md')))
     run('uninstall ' + item.id)
-    assert.equal(get(item), undefined)
+    if (item.id === 'codex') assert.ok(!existsSync(item.file))
+    else assert.equal(get(item), undefined)
     assert.ok(!existsSync(item.skill))
   }
 })
@@ -302,4 +308,271 @@ test('removing a JSONC registration leaves adjacent comments and unrelated forma
     assert.ok(result.includes(other))
     assert.ok(!result.includes('dsh_agent'))
   }
+})
+
+test('guidance follows the client lifecycle and preserves surrounding instructions', t => {
+  const { home, root, act } = management(t)
+  for (const [id, file] of [
+    ['codex', join(root, 'AGENTS.md')],
+    ['claude', join(home, '.claude/rules/dsh-delegate.md')],
+    ['opencode', join(home, '.config/opencode/AGENTS.md')],
+    ['antigravity', join(home, '.gemini/config/AGENTS.md')]
+  ]) {
+    mkdirSync(join(file, '..'), { recursive: true })
+    const initial = '# Rules\r\n保留这一行'
+    writeFileSync(file, initial)
+    assert.equal(act('setup', id).guidance, 'ready')
+    const installed = readFileSync(file, 'utf8')
+    assert.ok(installed.startsWith(initial + '\r\n'))
+    assert.match(installed, /load the dsh-delegate skill/)
+    assert.doesNotMatch(installed, /(?<!\r)\n/)
+    for (const action of ['setup', 'update', 'repair']) {
+      act(action, id)
+      assert.equal(readFileSync(file, 'utf8'), installed)
+    }
+    assert.equal(act('disable', id).guidance, 'disabled')
+    act('update', id)
+    assert.equal(readFileSync(file, 'utf8'), initial)
+    act('enable', id)
+    assert.equal(readFileSync(file, 'utf8'), installed)
+    writeFileSync(file, 'More rules\r\n', { flag: 'a' })
+    act('uninstall', id)
+    assert.equal(readFileSync(file, 'utf8'), initial + '\r\nMore rules\r\n')
+  }
+  assert.equal(act('setup', 'cursor').guidance, 'mcp')
+  assert.ok(!existsSync(join(home, '.cursor/rules')))
+  act('uninstall', 'cursor')
+})
+
+test('guidance upgrades old installs, restores missing blocks and removes only owned files', t => {
+  const { root, act } = management(t)
+  const file = join(root, 'AGENTS.md')
+  const manifest = join(root, 'dsh-agent-mcp/install.json')
+  act('setup')
+  const data = JSON.parse(readFileSync(manifest))
+  delete data.guidance
+  writeFileSync(manifest, JSON.stringify(data))
+  rmSync(file)
+  assert.equal(act('status').stale, true)
+  assert.equal(act('update').guidance, 'ready')
+  rmSync(file)
+  assert.equal(act('repair').guidance, 'ready')
+  act('disable')
+  assert.ok(!existsSync(file))
+  act('enable')
+  act('uninstall')
+  assert.ok(!existsSync(file))
+  writeFileSync(file, '')
+  act('setup')
+  act('uninstall')
+  assert.equal(readFileSync(file, 'utf8'), '')
+})
+
+test('Codex override wins and edited or malformed guidance is never overwritten', t => {
+  const { root, act, config } = management(t)
+  const override = join(root, 'AGENTS.override.md')
+  writeFileSync(override, 'personal\n')
+  act('setup')
+  assert.ok(!existsSync(join(root, 'AGENTS.md')))
+  const valid = readFileSync(override, 'utf8')
+  const saved = readFileSync(config)
+  for (const modified of [valid + valid, valid.replace('load the', 'edited'), '<!-- dsh-agent-mcp:begin broken -->']) {
+    writeFileSync(override, modified)
+    for (const action of ['update', 'repair', 'uninstall']) assert.throws(() => act(action), /委派引导/)
+    assert.equal(readFileSync(override, 'utf8'), modified)
+    assert.deepEqual(readFileSync(config), saved)
+  }
+  writeFileSync(override, valid)
+  act('uninstall')
+  assert.equal(readFileSync(override, 'utf8'), 'personal\n')
+})
+
+test('OpenCode keeps Claude fallback intact', t => {
+  const { home, act } = management(t)
+  mkdirSync(join(home, '.claude'))
+  writeFileSync(join(home, '.claude/CLAUDE.md'), 'keep')
+  assert.equal(act('setup', 'opencode').guidance, 'mcp')
+  assert.ok(!existsSync(join(home, '.config/opencode/AGENTS.md')))
+  act('uninstall', 'opencode')
+})
+
+test('all clients remove newly created configuration and retain exact existing files', t => {
+  const { home, config, act } = management(t)
+  for (const [id, path] of [
+    ['codex', config], ['claude', '.claude.json'], ['cursor', '.cursor/mcp.json'],
+    ['opencode', '.config/opencode/opencode.json'], ['antigravity', '.gemini/config/mcp_config.json']
+  ]) {
+    const file = resolve(home, path)
+    for (const input of [undefined, '', '  \r\n', '\uFEFF', ...(id === 'codex'
+      ? ['\uFEFF# keep\r\nkey = 1', '# comment']
+      : ['{}', '{"mcpServers": {}}', '\uFEFF{\r\n "other" : true\r\n}', '{"mcp":{"timeout":30}}'])]) {
+      if (input !== undefined) writeFileSync(file, input)
+      act('setup', id)
+      act('disable', id)
+      act('enable', id)
+      act('update', id, '48121')
+      act('uninstall', id)
+      if (input === undefined) assert.ok(!existsSync(file), id)
+      else assert.equal(readFileSync(file, 'utf8'), input, id)
+    }
+  }
+})
+
+test('uninstall preserves new settings, comments, trailing commas and user-created services', t => {
+  const { home, config, act } = management(t)
+  writeFileSync(config, 'foo = 1')
+  act('setup')
+  writeFileSync(config, '[new]\nx = 1\n', { flag: 'a' })
+  act('uninstall')
+  assert.equal(readFileSync(config, 'utf8'), 'foo = 1\n[new]\nx = 1\n')
+  const file = join(home, '.cursor/mcp.json')
+  mkdirSync(join(home, '.cursor'))
+  const input = '{ "mine": true /* note */, }'
+  writeFileSync(file, input)
+  act('setup', 'cursor')
+  act('uninstall', 'cursor')
+  assert.equal(readFileSync(file, 'utf8'), input)
+  act('setup', 'cursor')
+  writeFileSync(file, readFileSync(file, 'utf8').replace('"dsh_agent"', '/* keep */ "other": {}, "dsh_agent"'))
+  act('uninstall', 'cursor')
+  assert.match(readFileSync(file, 'utf8'), /\/\* keep \*\/ "other": \{\}/)
+  act('setup', 'claude')
+  act('disable', 'claude')
+  act('uninstall', 'claude')
+  assert.ok(!existsSync(join(home, '.claude.json')))
+})
+
+test('Codex moves guidance when effective rules change, never recreates a deleted override', t => {
+  const { root, act } = management(t)
+  const file = join(root, 'AGENTS.md')
+  const override = join(root, 'AGENTS.override.md')
+  writeFileSync(file, '\uFEFF中文\r\n')
+  act('setup')
+  writeFileSync(override, 'custom')
+  assert.equal(act('status').stale, true)
+  act('update')
+  assert.equal(readFileSync(file, 'utf8'), '\uFEFF中文\r\n')
+  assert.match(readFileSync(override, 'utf8'), /dsh-agent-mcp:begin/)
+  rmSync(override)
+  assert.equal(act('status').stale, true)
+  act('update')
+  assert.ok(!existsSync(override))
+  assert.match(readFileSync(file, 'utf8'), /dsh-agent-mcp:begin/)
+  act('uninstall')
+  assert.equal(readFileSync(file, 'utf8'), '\uFEFF中文\r\n')
+})
+
+test('POSIX file permissions survive restrictive umask on install, update and uninstall', { skip: process.platform === 'win32' }, t => {
+  const { root, config, act } = management(t)
+  const rules = join(root, 'AGENTS.md')
+  for (const f of [rules, config]) {
+    writeFileSync(f, '# existing\n')
+    chmodSync(f, 0o664)
+  }
+  const before = process.umask(0o077)
+  try {
+    for (const action of ['setup', 'disable', 'enable', 'update', 'uninstall']) {
+      act(action)
+      for (const f of [rules, config]) assert.equal(statSync(f).mode & 0o777, 0o664)
+    }
+  } finally { process.umask(before) }
+})
+
+test('edits during staging survive and other files roll back', t => {
+  const { root, home, config, skill, run } = sandbox(t)
+  const file = join(root, 'AGENTS.md')
+  const inject = join(home, 'concurrent.cjs')
+  writeFileSync(file, 'before')
+  writeFileSync(config, original)
+  writeFileSync(inject, `
+    const fs = require('node:fs')
+    const write = fs.writeFileSync
+    fs.writeFileSync = (path, ...args) => {
+      write(path, ...args)
+      if (path.startsWith(${JSON.stringify(file + '.')})) write(${JSON.stringify(file)}, 'other editor')
+    }
+    require('node:module').syncBuiltinESMExports()
+  `)
+  assert.match(run('setup codex', false, ['--require', inject]), /文件发生变化/)
+  assert.equal(readFileSync(file, 'utf8'), 'other editor')
+  assert.equal(readFileSync(config, 'utf8'), original)
+  assert.ok(!existsSync(skill))
+})
+
+test('missing components can be disconnected without reinstalling them', t => {
+  const { config, root, act, skill } = management(t)
+  act('setup')
+  rmSync(skill, { recursive: true })
+  rmSync(config)
+  assert.equal(act('status').removable, true)
+  act('uninstall')
+  assert.ok(!existsSync(config))
+  assert.ok(!existsSync(join(root, 'AGENTS.md')))
+  assert.ok(!existsSync(join(root, 'dsh-agent-mcp/install.json')))
+})
+
+test('failed override migration rolls back both guidance files and keeps custom MCP formatting', t => {
+  const { root, config, home, run } = sandbox(t)
+  const file = join(root, 'AGENTS.md')
+  const override = join(root, 'AGENTS.override.md')
+  writeFileSync(file, 'personal')
+  run('setup codex')
+  const installed = readFileSync(file)
+  const customized = readFileSync(config, 'utf8').replace('65', '65 # keep during migration')
+  writeFileSync(config, customized)
+  writeFileSync(override, 'override')
+  const inject = join(home, 'migration.cjs')
+  writeFileSync(inject, `
+    const fs = require('node:fs')
+    const rename = fs.renameSync
+    fs.renameSync = (src, dest) => {
+      if (dest.endsWith('install.json')) throw new Error('fail last write')
+      return rename(src, dest)
+    }
+    require('node:module').syncBuiltinESMExports()
+  `)
+  assert.match(run('update codex', false, ['--require', inject]), /已回滚/)
+  assert.deepEqual(readFileSync(file), installed)
+  assert.equal(readFileSync(override, 'utf8'), 'override')
+  run('update codex')
+  assert.equal(readFileSync(config, 'utf8'), customized)
+  run('uninstall codex')
+  assert.equal(readFileSync(override, 'utf8'), 'override')
+  assert.equal(readFileSync(file, 'utf8'), 'personal')
+})
+
+test('legacy manifest never authorizes removal of an empty file or parent container', t => {
+  const { home, act } = management(t)
+  const manifest = join(home, '.dsh/dsh-agent-mcp/clients/claude/install.json')
+  act('setup', 'claude')
+  const state = JSON.parse(readFileSync(manifest))
+  delete state.origin
+  writeFileSync(manifest, JSON.stringify(state))
+  act('update', 'claude')
+  act('uninstall', 'claude')
+  assert.deepEqual(JSON.parse(readFileSync(join(home, '.claude.json'))), { mcpServers: {} })
+})
+
+test('updating chat mode guidance preserves global rules and ships the current skill', t => {
+  const { root, skill, config, act } = management(t)
+  const rules = join(root, 'AGENTS.md')
+  const personal = 'Personal rules\n'
+  writeFileSync(rules, personal)
+  act('setup')
+  const manifest = join(root, 'dsh-agent-mcp/install.json')
+  const originalConfig = readFileSync(config)
+  const previous = '<!-- dsh-agent-mcp:begin existing -->\nPrevious managed guidance\n<!-- dsh-agent-mcp:end -->\n'
+  const state = JSON.parse(readFileSync(manifest))
+  state.guidance.digest = createHash('sha256').update(previous).digest('hex')
+  writeFileSync(manifest, JSON.stringify(state))
+  writeFileSync(rules, personal + previous + 'Later notes\n')
+  assert.equal(act('status').stale, true)
+  assert.equal(act('update').stale, false)
+  assert.match(readFileSync(rules, 'utf8'), /proactive, balanced or manual\noverrides in this chat only/)
+  const instructions = readFileSync(join(skill, 'SKILL.md'), 'utf8')
+  assert.match(instructions, /单次要求优先于当前对话/)
+  assert.match(instructions, /新对话从“跟随 DSH 默认”开始/)
+  assert.deepEqual(readFileSync(config), originalConfig)
+  act('uninstall')
+  assert.equal(readFileSync(rules, 'utf8'), personal + 'Later notes\n')
 })

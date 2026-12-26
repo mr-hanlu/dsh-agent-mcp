@@ -1,12 +1,19 @@
 {
   "name": "dsh-agent-mcp",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "license": "SEE LICENSE IN LICENSE",
   "author": "mr-hanlu",
   "type": "module",
   "main": "build/index.js",
   "files": [
     "build/*.js",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "docs/images/banner*.svg",
+    "docs/images/workflow*.svg",
+    "docs/images/delegations*.png",
+    "docs/images/settings-client-connections.png",
     "INSTALL.md",
     "GUIDE.md",
     "cordis.patch.yml",
@@ -34,6 +41,7 @@
     }
   },
   "scripts": {
+    "prepare": "npm run build",
     "build": "tsc && node scripts/client.mjs",
     "test": "npm run build && node --test tests/*.test.mjs",
     "prepack": "npm run build"

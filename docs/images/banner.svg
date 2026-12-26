@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="404" viewBox="0 0 1200 404" role="img" aria-labelledby="title">
+<title id="title">DSH Agent MCP</title>
+<defs>
+  <linearGradient id="night" x2="1" y2=".3"><stop stop-color="#0a1120"/><stop offset="1" stop-color="#0b1930"/></linearGradient>
+  <linearGradient id="ice" x2="1" y2=".1"><stop stop-color="#83e7fc"/><stop offset="1" stop-color="#98abff"/></linearGradient>
+  <radialGradient id="halo"><stop stop-color="#297afa" stop-opacity=".44"/><stop offset="1" stop-color="#2248c1" stop-opacity="0"/></radialGradient>
+  <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#87abff" opacity=".15"/></pattern>
+  <g id="mark" fill="#fff">
+    <rect width="36" height="36" rx="10" fill="#516cec"/>
+    <path d="M11 10v16m0-8h7q6 0 6-8m-6 8q6 0 6 8" stroke="white" stroke-width="2.4" fill="none"/>
+    <circle cx="11" cy="10" r="3"/><circle cx="11" cy="26" r="3"/><circle cx="24" cy="10" r="3"/><circle cx="24" cy="26" r="3"/>
+  </g>
+</defs>
+<rect width="1200" height="404" rx="24" fill="url(#night)"/>
+<rect width="1200" height="404" rx="24" fill="url(#grid)"/>
+<g font-family="-apple-system, BlinkMacSystemFont, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" fill="#f5f8ff">
+<circle cx="1030" cy="202" r="280" fill="url(#halo)"/>
+<use href="#mark" x="59" y="48"/>
+<text x="108" y="75" font-size="26" fill="#e3ebfc" font-weight="650" text-anchor="start">DSH Agent MCP</text>
+<text x="56" y="180" font-size="51" fill="#f4f7ff" font-weight="700" text-anchor="start">Your coding assistant.</text>
+<text x="56" y="253" font-size="51" fill="url(#ice)" font-weight="700" text-anchor="start">Parallel work in DSH.</text>
+<text x="60" y="337" font-size="22" fill="#a9bbd4" font-weight="500" text-anchor="start">Follow each session. Review results in one chat.</text>
+<path d="M827 62 C915 62 878 202 978 202" stroke="#ffb689" opacity=".78" stroke-width="2" fill="none"/>
+<rect x="622" y="38" width="205" height="48" rx="13" fill="#111f35" stroke="#304562" stroke-width="1.5"/>
+<circle cx="648" cy="62" r="6" fill="#ffb689"/><circle cx="827" cy="62" r="4" fill="#ffb689"/>
+<text x="669" y="69" font-size="21" fill="#e7eefb" font-weight="600" text-anchor="start">Claude Code</text>
+<path d="M827 132 C915 132 878 202 978 202" stroke="#8ef0ce" opacity=".78" stroke-width="2" fill="none"/>
+<rect x="622" y="108" width="205" height="48" rx="13" fill="#111f35" stroke="#304562" stroke-width="1.5"/>
+<circle cx="648" cy="132" r="6" fill="#8ef0ce"/><circle cx="827" cy="132" r="4" fill="#8ef0ce"/>
+<text x="669" y="139" font-size="21" fill="#e7eefb" font-weight="600" text-anchor="start">Codex</text>
+<path d="M827 202 C915 202 878 202 978 202" stroke="#e3ebff" opacity=".78" stroke-width="2" fill="none"/>
+<rect x="622" y="178" width="205" height="48" rx="13" fill="#111f35" stroke="#304562" stroke-width="1.5"/>
+<circle cx="648" cy="202" r="6" fill="#e3ebff"/><circle cx="827" cy="202" r="4" fill="#e3ebff"/>
+<text x="669" y="209" font-size="21" fill="#e7eefb" font-weight="600" text-anchor="start">Cursor</text>
+<path d="M827 272 C915 272 878 202 978 202" stroke="#b1a7ff" opacity=".78" stroke-width="2" fill="none"/>
+<rect x="622" y="248" width="205" height="48" rx="13" fill="#111f35" stroke="#304562" stroke-width="1.5"/>
+<circle cx="648" cy="272" r="6" fill="#b1a7ff"/><circle cx="827" cy="272" r="4" fill="#b1a7ff"/>
+<text x="669" y="279" font-size="21" fill="#e7eefb" font-weight="600" text-anchor="start">OpenCode</text>
+<path d="M827 342 C915 342 878 202 978 202" stroke="#79d4ff" opacity=".78" stroke-width="2" fill="none"/>
+<rect x="622" y="318" width="205" height="48" rx="13" fill="#111f35" stroke="#304562" stroke-width="1.5"/>
+<circle cx="648" cy="342" r="6" fill="#79d4ff"/><circle cx="827" cy="342" r="4" fill="#79d4ff"/>
+<text x="669" y="349" font-size="21" fill="#e7eefb" font-weight="600" text-anchor="start">Antigravity</text>
+<g transform="translate(1038 202)">
+  <circle r="129" stroke="#678dff" stroke-opacity=".27" fill="none" stroke-dasharray="2 7"/>
+  <circle r="104" stroke="#7299f9" stroke-opacity=".4" fill="none"/>
+  <circle r="81" stroke="#658eeb" stroke-width="2" fill="#132b57"/>
+  <circle cx="0" cy="-104" r="5" fill="#87e4ff"/><circle cx="90" cy="52" r="5" fill="#a1a8ff"/>
+  <use href="#mark" transform="translate(-23 -47) scale(1.28)"/>
+</g>
+<text x="1038" y="243" font-size="33" fill="#edfbff" font-weight="700" text-anchor="middle">DSH</text>
+</g>
+</svg>

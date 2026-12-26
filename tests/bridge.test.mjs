@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { executionReport, waitView } from '../build/report.js'
 import { Sessions, outcome } from '../build/sessions.js'
 import { loadToken } from '../build/index.js'
 import { listen } from '../build/mcp.js'
@@ -110,13 +111,18 @@ test('MCP SDK client can disconnect and recover an isolated turn', async t => {
     return client
   }
   let client = await connect()
+  assert.match(client.getInstructions(), /dsh-delegate/)
+  assert.match(client.getInstructions(), /overrides in this chat only/)
   const call = async (name, args = {}) => {
     const r = await client.callTool({ name, arguments: args })
     assert.ok(!r.isError, r.content[0].text)
     return JSON.parse(r.content[0].text)
   }
   const tools = (await client.listTools()).tools
-  assert.equal(tools.find(tool => tool.name === 'dsh_policy').annotations.readOnlyHint, true)
+  const policy = tools.find(tool => tool.name === 'dsh_policy')
+  assert.equal(policy.annotations.readOnlyHint, true)
+  assert.match(policy.description, /DSH default only/)
+  assert.deepEqual(Object.keys(policy.inputSchema.properties ?? {}), [])
   assert.deepEqual(tools.map(t => t.name).sort(),
     ['dsh_cancel', 'dsh_close', 'dsh_list', 'dsh_models', 'dsh_policy', 'dsh_respond', 'dsh_send', 'dsh_session_get', 'dsh_sessions', 'dsh_spawn', 'dsh_wait'])
   assert.deepEqual(await call('dsh_policy'), { strategy: 'balanced' })
@@ -137,7 +143,7 @@ test('MCP SDK client can disconnect and recover an isolated turn', async t => {
   const q = await ordinaryQuestion(tasks, host)
   const prompt = await call('dsh_wait', { taskId })
   assert.equal(prompt.kind, 'question')
-  const [batchPrompt] = await call('dsh_wait', { taskIds: [taskId], mode: 'any' })
+  const [batchPrompt] = await call('dsh_wait', { taskIds: [taskId], mode: 'any', detail: 'summary' })
   assert.deepEqual(batchPrompt, { taskId, ...prompt })
   assert.equal(prompt.questions[0].question, 'Which format?')
   assert.deepEqual(await call('dsh_respond', { taskId, requestId: prompt.requestId, answers }), { status: 'answered' })
@@ -1056,6 +1062,39 @@ const sampleReport = {
   issues: ['lint outstanding'], evidence: ['src/example.ts:2']
 }
 
+test('review previews bound long answers and preserve failed or omitted checks despite a done claim', () => {
+  const summary = 'a'.repeat(799) + '🙂' + 'tail'
+  const report = { ...sampleReport, summary, outcome: 'done' }
+  const result = { status: 'completed', ...executionReport(JSON.stringify(report), false) }
+  const preview = waitView(result, 'summary')
+  assert.equal(preview.text, 'a'.repeat(799))
+  assert.equal(preview.previewTruncated, true)
+  assert.equal(preview.review, 'pending')
+  assert.deepEqual(preview.counts.checks, { passed: 1, failed: 1, 'not-run': 1 })
+  assert.equal(preview.counts.issues, 1)
+  assert.equal(waitView(result, 'full').report.summary, summary)
+  const unchecked = waitView({ ...result, report: { ...report, checks: [] } }, 'summary')
+  assert.deepEqual(unchecked.counts.checks, { passed: 0, failed: 0, 'not-run': 0 })
+})
+
+test('selective review never reconstructs evidence from invalid, truncated or unattributed output', () => {
+  const text = JSON.stringify(sampleReport)
+  for (const answer of [
+    { status: 'completed', text },
+    { status: 'completed', text: 'broken', ...executionReport('broken', false) },
+    { status: 'completed', text, truncated: true, ...executionReport(text, true) }
+  ]) {
+    const evidence = waitView(answer, 'evidence')
+    assert.equal(evidence.detailUnavailable, true)
+    assert.ok(!('text' in evidence) && !('evidence' in evidence))
+    assert.equal(waitView(answer, 'summary').reportStatus, answer.reportStatus)
+    assert.deepEqual(waitView(answer, 'full'), answer)
+  }
+  for (const status of ['aborted', 'ambiguous', 'unconfirmed', 'pending', 'timeout', 'wait-error']) {
+    for (const detail of ['summary', 'checks']) assert.deepEqual(waitView({ status }, detail), { status })
+  }
+})
+
 test('MCP report is opt-in per round and preserves separate execution and review outcomes', async t => {
   const { tasks, host, events } = fixture()
   const prompts = []
@@ -1083,6 +1122,16 @@ test('MCP report is opt-in per round and preserves separate execution and review
   const answer = await call('dsh_wait', { taskId })
   assert.deepEqual(answer, { status: 'completed', truncated: false, review: 'pending',
     reportStatus: 'valid', report: sampleReport })
+  const meta = { status: 'completed', truncated: false, review: 'pending', reportStatus: 'valid' }
+  const summary = await call('dsh_wait', { taskId, detail: 'summary' })
+  assert.deepEqual(summary, { ...meta, outcome: 'partial', text: sampleReport.summary, previewTruncated: false,
+    counts: { changedFiles: 1, checks: { passed: 1, failed: 1, 'not-run': 1 }, issues: 1, evidence: 1 } })
+  for (const detail of ['checks', 'changedFiles', 'evidence', 'issues']) {
+    assert.deepEqual(await call('dsh_wait', { taskId, detail }), { ...meta, [detail]: sampleReport[detail] })
+  }
+  assert.deepEqual(await call('dsh_wait', { taskId, detail: 'full' }), answer)
+  assert.equal((await client.callTool({ name: 'dsh_wait', arguments: { taskId, detail: 'logs' } })).isError, true)
+  assert.equal(prompts.length, 1)
   const snapshot = await call('dsh_session_get', { sessionId, takeoverTaskId: taskId })
   assert.deepEqual(snapshot.takeover, {
     action: 'review-changes', reason: 'idle', otherOpenTasks: [], repeatedFailure: false,
@@ -1098,6 +1147,14 @@ test('MCP report is opt-in per round and preserves separate execution and review
   const rows = await call('dsh_wait', { taskIds: [plain.taskId, taskId] })
   assert.deepEqual(rows[0], { taskId: plain.taskId, status: 'completed', text, truncated: false })
   assert.deepEqual(rows[1], { taskId, ...answer })
+  const batch = { taskIds: [plain.taskId, taskId] }
+  assert.deepEqual(await call('dsh_wait', { ...batch, detail: 'summary' }), [
+    { ...rows[0], previewTruncated: false }, { taskId, ...summary }
+  ])
+  assert.deepEqual(await call('dsh_wait', { ...batch, detail: 'checks' }), [
+    { taskId: plain.taskId, status: 'completed', truncated: false, detailUnavailable: true },
+    { taskId, ...meta, checks: sampleReport.checks }
+  ])
   const follow = await call('dsh_send', { sessionId, task: 'review', report: true })
   assert.match(prompts[2], /^review[\s\S]+changedFiles/)
   events.push(...turn(follow.taskId, 'not JSON', 'completed', 3))

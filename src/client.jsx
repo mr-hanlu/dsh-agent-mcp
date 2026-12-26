@@ -128,10 +128,10 @@ function ClientAccess({ connection, t, writable }) {
       <small>{items.length ? t('已配置 ', 'Configured ') + items.filter(item => (item.mcp === 'ready' || item.mcp === 'disabled') && item.skill === 'ready').length + ' / ' + items.length : 'MCP + Skill'}</small>
     </summary>
     <div className="dam-intro">
-      <small>{t('接入会写入用户级 MCP 配置，并安装 dsh-delegate 技能。', 'Connect registers a user-level MCP server and installs the dsh-delegate skill.')}</small>
+      <small>{t('接入会配置用户级 MCP、安装 dsh-delegate 技能并添加自动委派引导。解除接入会移除托管内容。', 'Connect sets up user-level MCP, the dsh-delegate skill and delegation guidance. Disconnect removes managed entries.')}</small>
       <button type="button" disabled={busy} onClick={() => run('status')}>{t('刷新', 'Refresh')}</button>
     </div>
-    {items.map(({ id, mcp, skill, stale, error }) => {
+    {items.map(({ id, mcp, skill, guidance, removable, stale, error }) => {
       const off = mcp === 'disabled'
       const connected = (mcp === 'ready' || off) && skill === 'ready'
       const conflict = mcp === 'conflict' || skill === 'conflict'
@@ -140,7 +140,9 @@ function ClientAccess({ connection, t, writable }) {
       return <div className="dam-row" key={id}>
         <span>{clientNames[id]}
           <small className="dam-state" data-ready={connected && !off} data-warning={off || conflict || mcp === 'invalid'}>
-            MCP {states[mcp]} · Skill {states[skill]}{connected && stale && t(' · 可更新', ' · Update available')}
+            MCP {states[mcp]} · Skill {states[skill]}
+            {connected && guidance && <> · {t('引导', 'Guidance')} {guidance === 'mcp' ? 'MCP' : states[guidance]}</>}
+            {connected && stale && t(' · 可更新', ' · Update available')}
           </small>
           {error && <small>{error}</small>}
           {confirming && <small>{t('将备份并重置 dsh_agent 和 dsh-delegate，保留其他服务。', 'Back up and reset only dsh_agent and dsh-delegate?')}</small>}
@@ -150,8 +152,10 @@ function ClientAccess({ connection, t, writable }) {
           : confirming ? <>
             <button type="button" onClick={() => setConfirm('')}>{t('取消', 'Cancel')}</button>
             <button type="button" disabled={disabled} onClick={() => run('repair', id)}>{t('确认修复', 'Confirm repair')}</button>
-          </> : conflict ? <button type="button" disabled={disabled} onClick={() => setConfirm(id)}>{mcp === 'conflict' ? t('强制修复', 'Force repair') : t('修复', 'Repair')}</button>
-          : connected ? <>
+          </> : conflict ? <>
+            <button type="button" disabled={disabled} onClick={() => setConfirm(id)}>{mcp === 'conflict' ? t('强制修复', 'Force repair') : t('修复', 'Repair')}</button>
+            {removable && <button type="button" disabled={disabled} onClick={() => run('uninstall', id)}>{t('解除接入', 'Disconnect')}</button>}
+          </> : connected ? <>
             {stale && <button type="button" disabled={disabled} onClick={() => run('update', id)}>{t('更新', 'Update')}</button>}
             <button type="button" disabled={disabled} onClick={() => run(off ? 'enable' : 'disable', id)}>{off ? t('启用', 'Enable') : t('禁用', 'Disable')}</button>
             <button type="button" disabled={disabled} onClick={() => run('uninstall', id)}>{t('解除接入', 'Disconnect')}</button>
@@ -180,7 +184,7 @@ function StrategyPicker({ value, update, locked, t }) {
       <small {...(SegmentedControl ? { role: 'tabpanel', id: tabId + '-panel', 'aria-labelledby': tabId } : {})}>
         {selected.title}
       </small>
-      <small>{t('保存后在新对话中生效。', 'Applies to new conversations after saving.')}</small>
+      <small>{t('保存后在新对话中生效。对话中说“切换到手动委派”只影响当前对话。', 'New chats use this default. Say “Switch to manual delegation” to change only the current chat.')}</small>
     </div>
     {SegmentedControl
       ? <SegmentedControl id={id} label={label} options={options} value={selected.value} disabled={locked} onChange={change} />

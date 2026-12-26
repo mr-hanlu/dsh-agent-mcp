@@ -11,6 +11,8 @@ import { isAbsolute, parse } from 'node:path'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
+import { waitDetail, waitView } from './report.js'
+import { guidance } from './guidance.js'
 import type { Sessions } from './sessions.js'
 
 const taskId = z.string().uuid()
@@ -57,9 +59,9 @@ function tools(tasks: Sessions, scope: Scope, client?: ClientSource) {
     if ('root' in scope) return scope.root
     throw new Error(scope.error)
   }
-  const server = new McpServer({ name: pluginName, version })
+  const server = new McpServer({ name: pluginName, version }, { instructions: guidance })
   server.registerTool('dsh_policy', {
-    description: 'Read the delegation preference once per conversation before considering automatic DSH work. Reuse it unless the user requests a refresh. Proactive prefers independent work, balanced weighs handoff costs, manual requires an explicit user request.',
+    description: 'Read the DSH default only. The dsh-delegate skill handles proactive, balanced and manual overrides in the current chat. A task-specific instruction takes priority. Read once when the default is needed in each new chat, and re-read on refresh or reset. Only reset clears the chat override.',
     annotations: { readOnlyHint: true, openWorldHint: false }
   }, () => result(tasks.policy()))
   server.registerTool('dsh_models', { description: 'List DSH providers and models, including each model’s available reasoning efforts and default effort when DSH exposes them.' },
@@ -109,16 +111,20 @@ function tools(tasks: Sessions, scope: Scope, client?: ClientSource) {
     return result(tasks.respond(taskId, requestId, answers, signal, project()))
   })
   server.registerTool('dsh_wait', {
-    description: 'Wait for one taskId or 1–32 distinct taskIds. Valid reports return report instead of text. For invalid or truncated reports inspect text. Completed means the turn ended, not that the work passed review. Batch mode all (default) waits for every outcome; any returns on the first non-timeout outcome. Batch results are in input order. Retry pending, timeout or wait-error with the same IDs. For input-required with kind question use dsh_respond within the authorized scope. All other input requires the human in DSH Desktop.',
+    description: 'Wait for one taskId or 1–32 distinct taskIds. Start with detail=summary. Check outcome and failed, not-run or missing checks. Re-read only needed fields with the same taskId before closing. Verify claims against actual work. Completed means the turn ended, not that the work passed review. Batch mode all (default) waits for every outcome; any returns on the first non-timeout outcome. Batch results are in input order. Retry pending, timeout or wait-error with the same IDs. For input-required with kind question use dsh_respond within the authorized scope. All other input requires the human in DSH Desktop.',
     inputSchema: {
       taskId: taskId.optional(),
       taskIds: z.array(taskId).min(1).max(32).optional(),
       mode: z.enum(['any', 'all']).optional(),
+      detail: waitDetail.optional().describe('summary returns up to 800 UTF-16 units of text plus counts for valid reports. Use full (default) for previewTruncated, invalid reports or detailUnavailable. Individual fields require a valid report. No tool logs.'),
       timeoutMs: z.number().int().min(100).max(55000).default(20000)
     }
-  }, ({ taskId, taskIds, mode, timeoutMs }, { signal }) => {
-    if (taskId && !taskIds && !mode) return result(tasks.wait(taskId, timeoutMs, signal, project()))
-    if (!taskId && taskIds) return result(tasks.waitMany(taskIds, mode ?? 'all', timeoutMs, signal, project()))
+  }, async ({ taskId, taskIds, mode, detail, timeoutMs }, { signal }) => {
+    if (taskId && !taskIds && !mode) return result(waitView(await tasks.wait(taskId, timeoutMs, signal, project()), detail))
+    if (!taskId && taskIds) {
+      const rows = await tasks.waitMany(taskIds, mode ?? 'all', timeoutMs, signal, project())
+      return result(rows.map(row => waitView(row, detail)))
+    }
     throw new Error('Supply taskId alone or taskIds with optional mode')
   })
   server.registerTool('dsh_cancel', {

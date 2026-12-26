@@ -30,7 +30,12 @@ function removeTables(text: string) {
       if (line.trim() && !line.trim().startsWith('#')) break
       stop -= line.length
     }
-    text = text.slice(0, start) + text.slice(stop)
+    const before = text.slice(0, start)
+    const after = text.slice(stop)
+    // New user sections can follow our block even if the original file had no final newline.
+    const separator = before && after && !before.endsWith('\n') && !/^\r?\n/.test(after)
+      ? text.includes('\r\n') ? '\r\n' : '\n' : ''
+    text = before + separator + after
   }
   return text
 }
@@ -48,7 +53,9 @@ export function codexConfig(text: string) {
     const unsafe = new Diagnostic('无法单独修改 [mcp_servers.dsh_agent]，请检查该配置段')
     if (!isDeepStrictEqual(parsed, remaining)) throw unsafe
     if (!value) return base
-    const result = base + '\n' + begin + '\n' + stringify({ mcp_servers: { dsh_agent: value } }).trimEnd() + '\n' + end + '\n'
+    const nl = base.includes('\r\n') ? '\r\n' : '\n'
+    const block = stringify({ mcp_servers: { dsh_agent: value } }).trimEnd().replaceAll('\n', nl)
+    const result = [base, begin, block, end, ''].join(nl)
     const expected = toml(base)
     expected.mcp_servers ??= Object.create(null) as Record<string, unknown>
     expected.mcp_servers.dsh_agent = Object.assign(Object.create(null), value)

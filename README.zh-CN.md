@@ -1,121 +1,181 @@
-# DSH Agent MCP
+![DSH Agent MCP · 用你熟悉的助手，调度本机 DSH。Claude Code、Codex、Cursor、OpenCode 和 Antigravity 均可接入。](docs/images/banner.zh-CN.svg)
 
-**让 Claude Code、Codex、Cursor、OpenCode 和 Antigravity 把任务委派给你本机的 DSH。**
+<p align="center"><strong>任务分头做，结果回到主对话。</strong></p>
+<p align="center"><a href="README.md">English</a> · 简体中文　｜　<a href="#快速接入">快速接入</a> · <a href="#工作原理">工作原理</a> · <a href="GUIDE.md">使用指南</a> · <a href="CHANGELOG.md">更新日志</a></p>
 
-[English](README.md) | 简体中文
+**DSH Agent MCP** 是 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 的桌面插件。你可以在 **Claude Code、Codex、Cursor、OpenCode 或 Antigravity** 里发出请求，让助手把部分工作交给本机 DSH 的独立会话。助手负责分工和验收，你可以随时在 DSH 里查看进度、补充线索或叫停任务。
 
-[![Node](https://img.shields.io/badge/node-%E2%89%A522.19-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.2-blue)
-[![MCP](https://img.shields.io/badge/MCP-STDIO%20%7C%20HTTP-8A2BE2)](https://modelcontextprotocol.io/)
-[![License: MITNC-1.1](https://img.shields.io/badge/license-MITNC--1.1-lightgrey)](LICENSE)
+## 哪些工作适合交给 DSH？
 
-首次派发会在 DSH 中创建一个**独立会话**，后续可以在原会话继续返工，沿用 DSH 已有的模型和权限设置——不需要第二个 DSH，也不需要把模型凭证交给 Agent。
+| 你要做的事 | 交给 DSH | 留给主助手 |
+| --- | --- | --- |
+| 修复筛选框报错 | 在测试文件里补回归用例 | 修复筛选逻辑，检查测试覆盖 |
+| 审查一批改动 | 两个会话分别检查异常处理和测试遗漏 | 复现问题，合并重复项，判断严重程度 |
+| 迁移旧接口 | 按模块列出调用位置和未覆盖范围 | 判断兼容性风险，决定迁移顺序 |
 
-![DSH 侧栏中的委派会话](docs/images/delegation-sidebar.png)
+每个会话都保留自己的上下文。需要补测时，助手可以回到写测试的那个会话，沿用它已经读过的代码和讨论过的边界条件。
 
-## 为什么需要它
+## 快速接入
 
-主 Agent（如 Codex）擅长规划和验收，但把大量阅读、编写、自测都压在一个上下文里既慢又贵。本插件把可独立验收的子任务交给本机 DSH 执行：
+准备好 **DSH Desktop ≥ 0.3.0-rc.2** 和上面任一客户端。先确认 DSH 能正常对话。插件复用 DSH 已配置的模型和权限，无需额外的模型密钥。
 
-- **独立会话，可追溯**：每个任务对应一个 DSH 原生会话，在侧栏「委派」中按项目浏览，点开即是完整对话。
-- **原会话续聊**：`dsh_send` 在同一会话追加返工轮次，保留上下文；你在 DSH 手动插话后，经确认仍可继续自动追加。
-- **沿用 DSH 的一切**：模型选择、文件访问、命令审批、沙箱都由 DSH 管理，插件不新增权限，也不需要第二份 API Key。
-- **一键接入五个客户端**：插件页点击「接入」即完成 MCP 配置 + `dsh-delegate` 技能安装，支持启用、禁用、更新、修复和卸载，自动备份原配置。
-- **完整的任务生命周期**：派发、等待（单个或 1–32 个批量）、反问回答、取消、关闭、历史查询、失败接管检查、结构化执行报告。
-- **用量概览**：侧栏汇总所有项目的累计 Token、会话数、轮次与项目排行。
-- **跨重启恢复**：DSH 重启后用原任务 ID 继续查询；递归委派自动拒绝，防止 Agent 套娃。
+> **已在 Codex 使用 [Codex Delegate](https://github.com/mr-hanlu/codex-delegate/blob/main/README.zh-CN.md)？** 同一个助手只启用一套委派工具，避免重复派发。[查看两者区别](#相关项目)
 
-## 快速开始
+**让助手代装**，把这段话发给你要接入的助手即可。
 
-要求：Node ≥ 22.19、DSH Desktop ≥ 0.3.0-rc.2、至少一个受支持的客户端。
+```text
+请按 https://github.com/mr-hanlu/dsh-agent-mcp/blob/main/INSTALL.md
+将 DSH Agent MCP 安装到本机 DSH，并接入当前客户端。需要我手动操作时告诉我。
+```
+
+**也可以在 DSH 中安装。**
+
+1. 在侧栏打开「插件」，点击右上角「添加插件」，粘贴下方地址，安装并启用。DSH 会自动下载和构建。
+
+   ```text
+   https://github.com/mr-hanlu/dsh-agent-mcp
+   ```
+
+2. 在「设置 → DSH Agent MCP → 客户端接入」点击目标客户端旁的「接入」。插件会配置用户级 `dsh_agent` MCP 服务，安装 `dsh-delegate` 技能和[自动委派引导](INSTALL.md#自动委派引导)。已接入旧版的用户点击「更新」。
+3. 重启客户端，在项目中打开新对话。如果客户端请求授权，请先核对连接信息。
+
+<details>
+<summary>查看接入界面和命令行安装方式</summary>
+
+![客户端接入列表与接入按钮](docs/images/settings-client-connections.png)
+
+首次使用命令行安装需要 pnpm ≥ 11。
 
 ```sh
-git clone https://github.com/mr-hanlu/dsh-agent-mcp.git && cd dsh-agent-mcp
-npm ci
-npm run build
+dsh plugin --profile desktop add github:mr-hanlu/dsh-agent-mcp
 ```
 
-1. 在 DSH 插件页添加本地目录，选择本仓库并启用插件。
-2. 展开「DSH Agent MCP → 客户端接入」，点击目标客户端旁的**接入**。
-3. 重启客户端，新开会话，对主 Agent 说：「把 XXX 任务委派给 DSH」。
+在 DSH 启用插件后，继续第 2、3 步。源码安装、多实例配置和卸载见[安装说明](INSTALL.md)。
 
-也可以用 CLI 接入（以 Codex 为例，其他客户端替换参数）：
+</details>
 
-```sh
-node build/cli.js setup codex
-node build/cli.js doctor codex   # 只读诊断，不派发任务
-```
+**验证连接**时，可以在新对话中说：
 
-详见[安装与卸载](INSTALL.md)。
+> 请调用 dsh_policy，告诉我 DSH 设置页的默认委派策略。不要派发任务。
 
-## 使用示例
+如果工具返回 `balanced`、`proactive` 或 `manual`，说明 MCP 已连通。这一步不会启动 DSH 模型任务。找不到工具时，请检查新会话是否加载了 MCP 和技能，或查看[诊断步骤](INSTALL.md#诊断)。
 
-对主 Agent 说：
+## 什么时候委派？
 
-> 把「修复设置页筛选在空输入时报错」委派给 DSH，完成后验收它的改动。
+在「委派设置 → 委派策略」里选择默认模式。也可以直接在对话中切换。
 
-主 Agent 按 `dsh-delegate` 技能执行：
+| 模式 | 直接对助手说 | 助手如何决定 |
+| --- | --- | --- |
+| 积极 | 接下来用积极委派模式 | 优先拆出可以独立验收的工作 |
+| 均衡（初始默认） | 切换到均衡模式 | 权衡并行收益与交接、等待、复核成本 |
+| 手动 | 改成手动委派 | 只在你明确要求时派发或追加任务 |
 
-```js
-dsh_spawn({ cwd, task: "…", title: "修复设置页筛选" })  // 创建独立会话
-dsh_wait({ taskId })                                   // 等待结果或反问
-dsh_respond({ taskId, requestId, answers })            // 回答执行者的反问
-dsh_send({ sessionId, task: "沿用原范围修复剩余问题" }) // 原会话返工
-```
+说「这次自己做」只影响当前任务。说「恢复默认模式」或新开对话，就会重新使用 DSH 设置页的默认值。切换模式不会取消在途任务。[查看对话级指令](GUIDE.md#在对话中切换委派模式)
 
-共 11 个工具，覆盖派发、等待、反问、续聊、取消、关闭、列表、历史、会话详情、策略与模型查询。完整流程见[使用指南](GUIDE.md)。
+## 试试看
+
+**第一次先做只读检查。** 选择一个熟悉的项目，方便你核对结果。
+
+> 让 DSH 只读查看当前项目的 README 和包配置，找出测试命令，附上文件名和原文。不要改文件或运行测试。你核对后告诉我结果。
+
+**并行审查同一份改动。** 有未提交的改动时可以试试：
+
+> 让两个 DSH 会话并行审查当前改动。一个检查异常处理，一个找缺失的测试。都不要改文件。你逐条核实后，按严重程度列出问题、行号和复现步骤。
+
+**回到原会话追问。**
+
+> 请刚才检查异常处理的 DSH 会话，针对它发现的第一个问题给出最小复现输入和调用路径。仍然只读。你再核对一次。
 
 ## 工作原理
 
-```
-MCP 客户端 (Claude Code / Codex / Cursor / OpenCode / Antigravity)
-   │  STDIO（推荐，自动发现本机 DSH 并派生凭证）
-   ▼
-dsh-agent-mcp 代理 ──── 也可 Streamable HTTP 直连（Bearer 令牌）
-   │  仅监听 127.0.0.1
-   ▼
-本机 DSH 插件 ──► 独立 DSH 会话（模型、权限、审批均沿用 DSH）
-```
+举个例子，你在 Codex 里提出下面的需求：
 
-- 代理按启动目录（或 `DSH_PROJECT_ROOT`）划分项目，同项目根的客户端共享委派记录。
-- 每次转发前重新认证；令牌只存在本机，不需要发给 Agent。
-- 委派索引保存在本机，DSH 同端口重启后可恢复查询。
+> 清空设置页的筛选框会报错。你来修复，让 DSH 只改测试文件，补一组回归测试。最后你检查改动并跑测试。
 
-## 安全与信任边界
+![Codex 修复筛选逻辑，DSH 并行编写测试。Codex 发现漏测了纯空格输入，回到原会话补测后复核。](docs/images/workflow.zh-CN.svg)
 
-面向**单机、单用户、可信客户端**。只接入你信任的客户端：
+**测试通过了，还缺什么？** 空字符串和只包含空格的输入，可能走的是两条不同的代码路径。主助手按[两步验收](GUIDE.md#两步验收)检查这类遗漏。
 
-- 项目过滤只控制委派记录和起始目录，**不是安全沙箱**；文件访问、命令、网络与审批全部由 DSH 管理。
-- 任务内容会发送给 DSH 所使用的模型服务，请勿委派含敏感数据的任务。
-- 令牌不能防御能读取同一用户私有文件的进程。
-- 插件拒绝委派会话再次委派（递归防护），主 Agent 负责验收执行者的自报结果。
+1. **先看结果。** 读取每个任务的结论。若有结构化报告，还能看到改动文件数、测试通过数、失败数和未运行数。
+2. **按需核实。** 只取有疑问的测试明细或证据位置，对照实际代码，必要时重跑用例。发现遗漏就回到原会话补测。已有证据充分时无需再取明细。
 
-详见[产品与安全边界](docs/DEVELOPMENT.md#产品与安全边界)。
+## 在 DSH 中管理委派
 
-## 文档
+打开侧栏「委派」，按项目查看任务。点击任一会话可打开完整对话，点击标题旁的柱状图可查看用量。
 
-| 文档 | 内容 |
+![委派侧栏按项目列出会话，用量面板显示累计 Token、会话数、轮次和项目排行。图中为示例数据。](docs/images/delegations.zh-CN.png)
+
+*上图用插件界面组件和示例数据展示，左侧是委派列表，右侧是用量面板。*
+
+- **查看进度**　按标题或路径搜索，筛选执行中、待我处理或已结束的任务。「已结束」只表示执行停止，仍需助手验收。
+- **手动介入**　可以直接在 DSH 回答问题或补充要求。你在原会话发言后，助手需要核对上下文变化并得到你的确认，才能继续追加任务。
+- **查看用量**　按项目查看 Token 和会话数，按最近一次委派的客户端查看会话来源。统计包含归档会话和手动发言，星号表示仅汇总已知用量。
+
+## 常见问题
+
+**能同时跑多少个任务？**
+
+默认最多 4 个，可以在委派设置中调到 1–32 个。多个会话同时写代码时，请划分好各自可以修改的文件，避免互相覆盖。
+
+**用哪个模型，消耗谁的额度？**
+
+所有新委派共用一个默认模型，插件未指定时跟随 DSH 默认模型。当前不会按任务难度自动切换模型。若允许按任务指定模型，你也可以明确点名。执行用量计入对应的模型服务，主助手的规划和验收仍会产生用量。
+
+**DSH 能看到主助手的整段对话吗？**
+
+新会话收到的是助手交给它的任务内容。把必要的背景、文件范围和验收标准写进任务。后续在同一 DSH 会话中追加任务时，已有上下文会保留。
+
+**重启后还能找到任务吗？**
+
+同一端口重启 DSH 后，可以用原任务 ID 查询状态。继续工作前先核对实际改动和任务状态，避免重复执行。
+
+**如何解除接入？**
+
+在「客户端接入」点击「解除接入」，然后重启客户端。插件移除自己管理的 MCP 条目、技能和引导，保留其他配置及本机备份。遇到手动修改过的托管内容时，请先[检查冲突](INSTALL.md#更新与卸载)。
+
+## 相关项目
+
+如果你只用 Codex，希望直接在 Codex 的独立会话里工作，可以选 [Codex Delegate](https://github.com/mr-hanlu/codex-delegate/blob/main/README.zh-CN.md)，无需安装 DSH。想使用 DSH 配置的模型，或在同一侧栏查看多个客户端的任务，选 DSH Agent MCP。
+
+## 权限与数据
+
+仅在**单机、单用户**环境下接入可信客户端。任务内容和代码可能发送给 DSH 配置的模型服务。请勿委派包含密钥或敏感数据的任务。
+
+委派模式由客户端技能执行，直接调用 MCP 工具的程序仍可派发任务。项目过滤限定委派记录和起始目录。文件、命令、网络和审批权限由 DSH 管理。提示词中的「只读」是给模型的指令，无法替代沙箱。任务结束后，主助手仍需独立检查改动和测试结果。
+
+<details>
+<summary>连接方式与 MCP 工具</summary>
+
+默认使用 STDIO 代理自动发现本机 DSH，每次转发前重新认证。也支持用 Bearer 令牌直连 Streamable HTTP。服务仅监听回环地址，令牌无法防御能读取同一用户私有文件的进程。
+
+代理以启动目录或 `DSH_PROJECT_ROOT` 确定项目。同一项目根目录下的客户端共享委派记录。插件会拒绝委派会话再次委派。
+
+| 操作 | MCP 工具 |
 | --- | --- |
-| [INSTALL.md](INSTALL.md) | 安装、接入、升级、诊断与卸载 |
-| [GUIDE.md](GUIDE.md) | 完整使用指南：委派策略、续聊、批量等待、失败接管、用量 |
-| [docs/DESIGN.md](docs/DESIGN.md) | 架构与设计决策 |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | 开发路线图 |
-| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 开发任务清单与验收记录 |
+| 查询策略与模型 | `dsh_policy`、`dsh_models` |
+| 新建会话、等待结果、回答问题 | `dsh_spawn`、`dsh_wait`、`dsh_respond` |
+| 原会话续聊、取消、关闭 | `dsh_send`、`dsh_cancel`、`dsh_close` |
+| 查看在途任务、历史和详情 | `dsh_list`、`dsh_sessions`、`dsh_session_get` |
+
+用 `taskId` 等待某一轮结果，用 `sessionId` 在原会话续聊。每次续聊都会生成新的 `taskId`。批量等待、人工接管与失败恢复见[使用指南](GUIDE.md)。
+
+</details>
 
 ## 开发
 
+从源码构建需要 Node.js ≥ 22.19。在仓库根目录运行以下命令。离线测试使用真实 MCP SDK 客户端和模拟 Host。
+
 ```sh
-npm test          # 构建 + 真实 MCP SDK 客户端 + 模拟 Host 的离线测试
+npm ci
+npm test
 ```
 
-若本机有解包后的 DSH 运行时，可追加契约测试：
+本机有解包的 DSH 运行时时，还可以运行契约测试。
 
 ```sh
 DSH_MODULES=/path/to/dsh/node_modules node --test tests/dsh.contract.mjs tests/permissions.contract.mjs
 ```
 
-欢迎按 [ROADMAP](docs/ROADMAP.md) 认领任务；提交前请跑通 `npm test`。
-
 ## 许可证
 
-[MITNC-1.1（MIT + No Capture）](LICENSE) —— 基于 MIT 的**源码可用（source-available）**许可证，附加「禁止捕获」条款：对公众模型限制研究能力、却对内部模型不设限的 AI 厂商被排除在授权之外，不得将本作品用于训练、蒸馏、评测等用途。它**不是 OSI 认证的开源许可证**；本仓库依赖的第三方组件仍遵循各自的许可证。条款全文以 [LICENSE](LICENSE) 为准，原始文本见 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
+[MITNC-1.1](LICENSE)（MIT + No Capture）。源码可查看，许可证未经 OSI 批准。

@@ -47,6 +47,9 @@ next-env.d.ts
 .turbo
 .swc
 
+# Local README snapshots
+/readme-backup-*/
+
 # packaging output
 /dist
 *.tgz

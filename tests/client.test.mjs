@@ -72,7 +72,7 @@ test('plugin detail and Settings use the installed package identity and one DSH 
     for (const [, id] of labels) assert.ok(html.includes('<span id="' + id + '">'))
     assert.match(html, /委派策略/)
     assert.match(html, /value="balanced" selected="">均衡/)
-    assert.match(html, /保存后在新对话中生效/)
+    assert.match(html, /保存后在新对话中生效。.*只影响当前对话/)
     assert.match(html, /最大并行任务数/)
     assert.match(html, /客户端接入.*MCP \+ Skill/s)
     assert.match(render(key), /跟随 DSH 默认模型/)

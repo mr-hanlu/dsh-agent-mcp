@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="540" viewBox="0 0 1200 540" role="img" aria-labelledby="title">
+<title id="title">Filter fix and follow-up tests</title>
+<defs>
+  <linearGradient id="night" x2="1" y2=".3"><stop stop-color="#0a1120"/><stop offset="1" stop-color="#0b1930"/></linearGradient>
+  <linearGradient id="ice" x2="1" y2=".1"><stop stop-color="#83e7fc"/><stop offset="1" stop-color="#98abff"/></linearGradient>
+  <radialGradient id="halo"><stop stop-color="#297afa" stop-opacity=".44"/><stop offset="1" stop-color="#2248c1" stop-opacity="0"/></radialGradient>
+  <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#87abff" opacity=".15"/></pattern>
+  <g id="mark" fill="#fff">
+    <rect width="36" height="36" rx="10" fill="#516cec"/>
+    <path d="M11 10v16m0-8h7q6 0 6-8m-6 8q6 0 6 8" stroke="white" stroke-width="2.4" fill="none"/>
+    <circle cx="11" cy="10" r="3"/><circle cx="11" cy="26" r="3"/><circle cx="24" cy="10" r="3"/><circle cx="24" cy="26" r="3"/>
+  </g>
+</defs>
+<rect width="1200" height="540" rx="24" fill="url(#night)"/>
+<rect width="1200" height="540" rx="24" fill="url(#grid)"/>
+<g font-family="-apple-system, BlinkMacSystemFont, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" fill="#f5f8ff">
+<text x="45" y="58" font-size="31" fill="#f4f7ff" font-weight="680" text-anchor="start">Clearing the filter crashes the page</text>
+<text x="1154" y="55" font-size="20" fill="#95aac6" font-weight="500" text-anchor="end">Example workflow</text>
+<rect x="44" y="92" width="400" height="361" rx="20" fill="#101e33" stroke="#314562" stroke-width="1.5"/>
+<text x="70" y="140" font-size="25" fill="#a7baff" font-weight="650" text-anchor="start">Main chat</text>
+<text x="416" y="139" font-size="20" fill="#b4c6df" font-weight="550" text-anchor="end">Codex</text>
+<path d="M44 165h400" stroke="#2c415d"/>
+<rect x="756" y="92" width="400" height="361" rx="20" fill="#101e33" stroke="#314562" stroke-width="1.5"/>
+<text x="782" y="140" font-size="25" fill="#69e8d1" font-weight="650" text-anchor="start">Task session</text>
+<text x="1128" y="139" font-size="20" fill="#b4c6df" font-weight="550" text-anchor="end">DSH</text>
+<path d="M756 165h400" stroke="#2c415d"/>
+<circle cx="86" cy="206" r="16" fill="#a7baff"/>
+<text x="86" y="212" font-size="18" fill="#10203a" font-weight="700" text-anchor="middle">1</text>
+<text x="117" y="213" font-size="23" fill="#f4f7ff" font-weight="600" text-anchor="start">Fix the filter</text>
+<text x="117" y="243" font-size="18" fill="#b1c2db" font-weight="500" text-anchor="start">Delegate regression tests to DSH</text>
+<circle cx="798" cy="206" r="16" fill="#69e8d1"/>
+<text x="798" y="212" font-size="18" fill="#10203a" font-weight="700" text-anchor="middle">2</text>
+<text x="829" y="213" font-size="23" fill="#f4f7ff" font-weight="600" text-anchor="start">Write regression tests</text>
+<text x="829" y="243" font-size="18" fill="#b1c2db" font-weight="500" text-anchor="start">Cover empty strings in the test file</text>
+<circle cx="86" cy="303" r="16" fill="#a7baff"/>
+<text x="86" y="309" font-size="18" fill="#10203a" font-weight="700" text-anchor="middle">3</text>
+<text x="117" y="310" font-size="23" fill="#f4f7ff" font-weight="600" text-anchor="start">Check test coverage</text>
+<text x="117" y="340" font-size="18" fill="#b1c2db" font-weight="500" text-anchor="start">Spot a missing whitespace case</text>
+<circle cx="798" cy="400" r="16" fill="#69e8d1"/>
+<text x="798" y="406" font-size="18" fill="#10203a" font-weight="700" text-anchor="middle">4</text>
+<text x="829" y="407" font-size="23" fill="#f4f7ff" font-weight="600" text-anchor="start">Test whitespace input</text>
+<text x="829" y="437" font-size="18" fill="#b1c2db" font-weight="500" text-anchor="start">Keep the original session context</text>
+<text x="600" y="195" font-size="20" fill="#a7baff" font-weight="600" text-anchor="middle">Delegate tests</text>
+<g transform="translate(600 209) scale(1 1)" fill="none" stroke="#a7baff" stroke-width="2.5"><path d="M-155 0H151" stroke-dasharray="none"/><path d="M141 -8l12 8-12 8"/></g>
+<text x="600" y="292" font-size="20" fill="#69e8d1" font-weight="600" text-anchor="middle">Return summary</text>
+<g transform="translate(600 306) scale(-1 1)" fill="none" stroke="#69e8d1" stroke-width="2.5"><path d="M-155 0H151" stroke-dasharray="none"/><path d="M141 -8l12 8-12 8"/></g>
+<text x="600" y="389" font-size="20" fill="#ffcc8a" font-weight="600" text-anchor="middle">Follow up</text>
+<g transform="translate(600 403) scale(1 1)" fill="none" stroke="#ffcc8a" stroke-width="2.5"><path d="M-155 0H151" stroke-dasharray="7 6"/><path d="M141 -8l12 8-12 8"/></g>
+<rect x="784" y="269" width="344" height="73" rx="11" fill="#102f38" stroke="#295458" stroke-width="1.5"/>
+<text x="804" y="299" font-size="19" fill="#80e8d5" font-weight="650" text-anchor="start">1 test passed</text>
+<text x="804" y="326" font-size="18" fill="#aac9cd" font-weight="500" text-anchor="start">filter.test.ts</text>
+<rect x="70" y="372" width="348" height="57" rx="11" fill="#182d4b" stroke="#344f78" stroke-width="1.5"/>
+<text x="244" y="407" font-size="19" fill="#c1d6ff" font-weight="600" text-anchor="middle">Review the diff and rerun tests</text>
+<text x="600" y="504" font-size="21" fill="#aabed8" font-weight="500" text-anchor="middle">Open Delegations in DSH to inspect the conversation or step in.</text>
+</g>
+</svg>
